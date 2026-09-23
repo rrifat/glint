@@ -7,6 +7,7 @@ import {
 import { element, reconcile, website, makeList } from "./sidebar-ui.js";
 import { browser } from "./browser.js";
 import { makeRecovery } from "./recovery-ui.js";
+import { SYNC_KEY } from "./local-sync.js";
 
 const app = document.getElementById("app");
 const isPopup = location.search === "?popup";
@@ -115,7 +116,52 @@ const transfer = element("button", {
   },
 });
 const recovery = makeRecovery({ showError, refresh });
-content.append(notice, current, library, recovery.node, transfer);
+const syncButton = element("button", {
+  className: "show-more",
+  text: "Sync on this Mac",
+  on: {
+    click: async () => {
+      try {
+        await browser.tabs.create({ url: browser.runtime.getURL("sync.html") });
+        if (isPopup) window.close();
+      } catch (error) {
+        showError(error);
+      }
+    },
+  },
+});
+const syncStatus = element("p", {
+  className: "muted",
+  attrs: { role: "status" },
+});
+function renderSync(s) {
+  syncStatus.textContent = !s?.enabled
+    ? ""
+    : s.error
+      ? "Saved locally — sharing needs attention."
+      : s.paused
+        ? "Local sharing paused."
+        : s.pending?.length || s.bootstrap?.length || s.more
+          ? "Saved locally — sharing pending."
+          : s.lastSync
+            ? "Shared with this Mac."
+            : "Local sharing ready.";
+}
+void browser.storage.local
+  .get(SYNC_KEY)
+  .then((data) => renderSync(data[SYNC_KEY]))
+  .catch(showError);
+if (browser.runtime.getURL)
+  void browser.runtime.sendMessage({ type: "sync-now" }).catch(showError);
+content.append(
+  notice,
+  current,
+  library,
+  recovery.node,
+  transfer,
+  syncButton,
+  syncStatus,
+);
 app.append(header, content);
 function showError(error) {
   notice.textContent = error.message || String(error);
@@ -378,6 +424,7 @@ browser.tabs.onUpdated.addListener((tabId, info) => {
 });
 browser.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
+  if (changes[SYNC_KEY]) renderSync(changes[SYNC_KEY].newValue);
   if (changes[keyFor(state.conversation)]) scheduleRefresh();
   else if (
     library.open &&

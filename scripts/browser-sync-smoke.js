@@ -1,0 +1,434 @@
+// Disposable browser profiles/database. Temporary native host registration is
+// removed in finally. No personal browser data is read or changed.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import {
+  mkdtemp,
+  mkdir,
+  cp,
+  readFile,
+  writeFile,
+  unlink,
+  readdir,
+} from "node:fs/promises";
+import { tmpdir, homedir } from "node:os";
+import { join, resolve } from "node:path";
+import net from "node:net";
+import { createServer } from "node:http";
+import { randomUUID } from "node:crypto";
+const work = await mkdtemp(join(tmpdir(), "glint-two-browser-"));
+const host = `com.glint.test_${randomUUID().replaceAll("-", "")}`;
+const registrations = [],
+  children = [];
+const server = createServer((request, response) => {
+  response.setHeader("Content-Type", "text/html");
+  response.end("<!doctype html><title>Shared passage</title><p>Hello</p>");
+});
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+const sourceURL = `http://127.0.0.1:${server.address().port}/`;
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(fn) {
+  let last;
+  for (let i = 0; i < 120; i++) {
+    try {
+      const value = await fn();
+      if (value) return value;
+    } catch (error) {
+      last = error;
+    }
+    await wait(100);
+  }
+  throw last || new Error("Browser test timed out");
+}
+function launch(exe, args, options = {}) {
+  const child = spawn(exe, args, options);
+  children.push(child);
+  let stderr = "";
+  child.stderr?.on("data", (chunk) => {
+    stderr = (stderr + chunk).slice(-4000);
+  });
+  child.on("error", (error) => console.error(error.message));
+  child.on("exit", (code) => {
+    if (code) console.error(`Browser exited ${code}: ${stderr}`);
+  });
+  return child;
+}
+async function extension(source, name) {
+  const dest = join(work, name);
+  await cp(source, dest, { recursive: true });
+  const manifest = JSON.parse(
+    await readFile(join(dest, "manifest.json"), "utf8"),
+  );
+  // Grant native messaging in the test fixture to avoid an interactive permission dialog.
+  manifest.permissions.push("nativeMessaging");
+  delete manifest.optional_permissions;
+  await writeFile(join(dest, "manifest.json"), JSON.stringify(manifest));
+  for (const file of await readdir(dest))
+    if (file.endsWith(".js")) {
+      const text = await readFile(join(dest, file), "utf8");
+      await writeFile(
+        join(dest, file),
+        text.replaceAll('"com.glint.sync"', JSON.stringify(host)),
+      );
+    }
+  return dest;
+}
+async function register(directory, value) {
+  await mkdir(directory, { recursive: true });
+  const path = join(directory, `${host}.json`);
+  await writeFile(
+    path,
+    JSON.stringify({
+      name: host,
+      description: "Disposable Glint test",
+      type: "stdio",
+      path: join(work, "glint-sync"),
+      ...value,
+    }),
+    { flag: "wx", mode: 0o600 },
+  );
+  registrations.push(path);
+}
+async function chromium(extension) {
+  const profile = join(work, "helium-profile");
+  const child = launch(
+    "/Applications/Helium.app/Contents/MacOS/Helium",
+    [
+      "--headless=new",
+      "--no-first-run",
+      "--no-default-browser-check",
+      `--user-data-dir=${profile}`,
+      "--remote-debugging-pipe",
+      `--disable-extensions-except=${extension}`,
+      `--load-extension=${extension}`,
+      "about:blank",
+    ],
+    { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"] },
+  );
+  let id = 0,
+    buffer = "";
+  const pending = new Map();
+  child.stdio[4].on("data", (chunk) => {
+    buffer += chunk;
+    let end;
+    while ((end = buffer.indexOf("\0")) >= 0) {
+      const message = JSON.parse(buffer.slice(0, end));
+      buffer = buffer.slice(end + 1);
+      const p = pending.get(message.id);
+      if (p) {
+        pending.delete(message.id);
+        clearTimeout(p.timer);
+        message.error
+          ? p.reject(new Error(JSON.stringify(message.error)))
+          : p.resolve(message.result);
+      }
+    }
+  });
+  function command(method, params = {}, sessionId) {
+    return new Promise((resolve, reject) => {
+      const seq = ++id;
+      const timer = setTimeout(() => {
+        pending.delete(seq);
+        reject(new Error(`CDP timeout: ${method}`));
+      }, 20000);
+      pending.set(seq, { resolve, reject, timer });
+      child.stdio[3].write(
+        JSON.stringify({
+          id: seq,
+          method,
+          params,
+          ...(sessionId ? { sessionId } : {}),
+        }) + "\0",
+      );
+    });
+  }
+  const version = await command("Browser.getVersion");
+  console.log(version.product);
+  const worker = await until(async () =>
+    (await command("Target.getTargets")).targetInfos.find(
+      (t) => t.type === "service_worker",
+    ),
+  );
+  const extensionId = new URL(worker.url).host;
+  // Chromium's native host lookup uses its configured user data directory.
+  await register(join(profile, "NativeMessagingHosts"), {
+    allowed_origins: [`chrome-extension://${extensionId}/`],
+  });
+  const { targetId } = await command("Target.createTarget", {
+    url: `chrome-extension://${extensionId}/sync.html`,
+  });
+  const { sessionId } = await command("Target.attachToTarget", {
+    targetId,
+    flatten: true,
+  });
+  async function evaluate(expression) {
+    const r = await command(
+      "Runtime.evaluate",
+      { expression, awaitPromise: true, returnByValue: true },
+      sessionId,
+    );
+    if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails));
+    return r.result.value;
+  }
+  await until(() =>
+    evaluate(
+      "typeof chrome.runtime.sendMessage === 'function' && document.readyState === 'complete'",
+    ),
+  );
+  const { sessionId: workerSession } = await command("Target.attachToTarget", {
+    targetId: worker.targetId,
+    flatten: true,
+  });
+  return {
+    child,
+    evaluate,
+    send: (msg) =>
+      evaluate(`chrome.runtime.sendMessage(${JSON.stringify(msg)})`),
+    async openSource() {
+      await command("Target.createTarget", { url: sourceURL });
+    },
+    async heap() {
+      await command("HeapProfiler.collectGarbage", {}, workerSession);
+      return command("Runtime.getHeapUsage", {}, workerSession);
+    },
+  };
+}
+async function firefox(extension) {
+  const profile = join(work, "zen-profile");
+  await mkdir(profile);
+  const probe = net.createServer();
+  await new Promise((r) => probe.listen(0, "127.0.0.1", r));
+  const port = probe.address().port;
+  await new Promise((r) => probe.close(r));
+  const prefs = {
+    "marionette.port": port,
+    "browser.shell.checkDefaultBrowser": false,
+    "browser.startup.homepage_override.mstone": "ignore",
+    "datareporting.policy.dataSubmissionEnabled": false,
+    "toolkit.telemetry.enabled": false,
+    "browser.tabs.warnOnClose": false,
+  };
+  await writeFile(
+    join(profile, "user.js"),
+    Object.entries(prefs)
+      .map(([k, v]) => `user_pref(${JSON.stringify(k)}, ${JSON.stringify(v)});`)
+      .join("\n"),
+  );
+  const child = launch(
+    "/Applications/Zen.app/Contents/MacOS/zen",
+    [
+      "--headless",
+      "--no-remote",
+      "--profile",
+      profile,
+      "--marionette",
+      "--remote-allow-system-access",
+      "about:blank",
+    ],
+    { stdio: ["ignore", "ignore", "pipe"] },
+  );
+  const socket = await until(
+    () =>
+      new Promise((resolve, reject) => {
+        const s = net.connect(port, "127.0.0.1", () => resolve(s));
+        s.once("error", reject);
+      }),
+  );
+  let buffer = Buffer.alloc(0),
+    seq = 0;
+  const pending = new Map();
+  socket.on("data", (chunk) => {
+    buffer = Buffer.concat([buffer, chunk]);
+    while (true) {
+      const colon = buffer.indexOf(58);
+      if (colon < 0) break;
+      const length = Number(buffer.subarray(0, colon));
+      if (buffer.length < colon + 1 + length) break;
+      const msg = JSON.parse(buffer.subarray(colon + 1, colon + 1 + length));
+      buffer = buffer.subarray(colon + 1 + length);
+      if (!Array.isArray(msg)) continue;
+      const p = pending.get(msg[1]);
+      if (p) {
+        pending.delete(msg[1]);
+        clearTimeout(p.timer);
+        msg[2]
+          ? p.reject(new Error(JSON.stringify(msg[2])))
+          : p.resolve(msg[3]);
+      }
+    }
+  });
+  socket.on("error", () => {});
+  function command(name, params = {}) {
+    return new Promise((resolve, reject) => {
+      const id = ++seq,
+        payload = JSON.stringify([0, id, name, params]);
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`Marionette timeout: ${name}`));
+      }, 20000);
+      pending.set(id, { resolve, reject, timer });
+      socket.write(`${Buffer.byteLength(payload)}:${payload}`);
+    });
+  }
+  const session = await command("WebDriver:NewSession", {
+    capabilities: { alwaysMatch: { acceptInsecureCerts: true } },
+  });
+  console.log(`Zen ${session.capabilities.browserVersion}`);
+  await command("Addon:Install", { path: extension, temporary: true });
+  await command("Marionette:SetContext", { value: "chrome" });
+  const uuid = (
+    await command("WebDriver:ExecuteScript", {
+      script:
+        'return WebExtensionPolicy.getByID("persistent-highlighter@local").mozExtensionHostname;',
+      args: [],
+      sandbox: "default",
+    })
+  ).value;
+  await register(
+    join(homedir(), "Library/Application Support/Mozilla/NativeMessagingHosts"),
+    { allowed_extensions: ["persistent-highlighter@local"] },
+  );
+  await command("Marionette:SetContext", { value: "content" });
+  await command("WebDriver:Navigate", {
+    url: `moz-extension://${uuid}/sync.html`,
+  });
+  async function evaluate(expression) {
+    const result = await command("WebDriver:ExecuteAsyncScript", {
+      script: `const done=arguments[arguments.length-1]; Promise.resolve(${expression}).then(value=>done({value}),error=>done({error:String(error)}));`,
+      args: [],
+      sandbox: null,
+      scriptTimeout: 18000,
+    });
+    const value = result.value;
+    if (value.error) throw new Error(value.error);
+    return value.value;
+  }
+  return {
+    child,
+    evaluate,
+    send: (msg) =>
+      evaluate(`browser.runtime.sendMessage(${JSON.stringify(msg)})`),
+    close() {
+      socket.destroy();
+      child.kill();
+    },
+  };
+}
+try {
+  await cp("build/native/glint-sync", join(work, "glint-sync"));
+  await writeFile(
+    join(work, "config.json"),
+    JSON.stringify({ database: join(work, "shared.sqlite") }),
+  );
+  const zen = await firefox(await extension("dist", "firefox-extension"));
+  const helium = await chromium(
+    await extension("dist-chromium", "chromium-extension"),
+  );
+  const heapBefore = await helium.heap();
+  for (const browser of [zen, helium]) {
+    const response = await browser.send({ type: "sync-connect" });
+    assert.equal(response.ok, true, JSON.stringify(response));
+    const sync = await browser.send({ type: "sync-now" });
+    assert.equal(sync.status.error, "", JSON.stringify(sync));
+  }
+  const row = {
+    id: "browser-sync-test",
+    conversation: `web:${sourceURL}`,
+    provider: "web",
+    scope: "page",
+    messageId: null,
+    url: sourceURL,
+    title: "Isolated browser test",
+    color: "yellow",
+    note: "From Zen",
+    createdAt: Date.now(),
+    anchor: { exact: "Hello", prefix: "", suffix: "", start: 0, end: 5 },
+  };
+  const key = `annotations:${row.conversation}`;
+  assert.equal(
+    (
+      await zen.send({
+        type: "save",
+        conversation: row.conversation,
+        annotation: row,
+      })
+    ).ok,
+    true,
+  );
+  let response = await zen.send({ type: "sync-now" });
+  assert.equal(response.status.error, "", JSON.stringify(response));
+  // Terminate the source browser before the destination retrieves its data.
+  zen.close();
+  response = await helium.send({ type: "sync-now" });
+  assert.equal(response.status.error, "", JSON.stringify(response));
+  const heapSamples = [];
+  for (let cycle = 0; cycle < 3; cycle++) {
+    for (let i = 0; i < 20; i++) {
+      response = await helium.send({ type: "sync-now" });
+      assert.equal(response.status.error, "");
+    }
+    heapSamples.push(await helium.heap());
+  }
+  const heapReport = {
+    beforeConnection: heapBefore,
+    afterEach20Exchanges: heapSamples,
+    limitation:
+      "Chromium background-worker V8 heap after explicit GC, debugger attached, one highlight. Not total browser/extension RAM or a Firefox memory profile.",
+  };
+  await writeFile(
+    "build/browser-sync-heap.json",
+    JSON.stringify(heapReport, null, 2),
+  );
+  console.log(JSON.stringify(heapReport));
+  const received = await helium.evaluate(
+    `chrome.storage.local.get(${JSON.stringify(key)})`,
+  );
+  assert.equal(received[key][0].note, "From Zen");
+  await helium.openSource();
+  await until(() =>
+    helium.evaluate(
+      `(async()=>{ const tab=(await chrome.tabs.query({})).find(t=>t.url===${JSON.stringify(sourceURL)}); if(!tab)return false; return (await chrome.tabs.sendMessage(tab.id,{type:"scroll",id:"browser-sync-test"})).ok; })()`,
+    ),
+  );
+  assert.equal(
+    (
+      await helium.send({
+        type: "update",
+        conversation: row.conversation,
+        id: row.id,
+        note: "From Helium",
+        color: "blue",
+      })
+    ).ok,
+    true,
+  );
+  response = await helium.send({ type: "sync-now" });
+  assert.equal(response.status.error, "", JSON.stringify(response));
+  assert.equal(response.status.pending, 0);
+  assert.equal(
+    (
+      await helium.send({
+        type: "delete",
+        conversation: row.conversation,
+        id: row.id,
+      })
+    ).ok,
+    true,
+  );
+  response = await helium.send({ type: "sync-now" });
+  assert.equal(response.status.error, "", JSON.stringify(response));
+  await helium.evaluate('document.getElementById("review").click()');
+  await until(() =>
+    helium.evaluate(
+      'document.getElementById("conflicts").textContent.includes("No more")',
+    ),
+  );
+  console.log(
+    "PASS: Zen and Helium native messaging, shared database, source-browser closure, passage restoration, note/colour edit, deletion, conflict UI.",
+  );
+  console.log(`Disposable test data: ${work}`);
+} finally {
+  for (const child of children) child.kill();
+  for (const path of registrations) await unlink(path).catch(() => {});
+  server.close();
+}

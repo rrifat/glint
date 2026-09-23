@@ -5,13 +5,45 @@ import { createBackup, importChanges } from "./transfer.js";
 import { adapterFor, stableConversationIdentity } from "./adapters.js";
 import { ensureIdentityMigration } from "./identity-migration.js";
 import { recover } from "./recovery-background.js";
+import { createLocalSync } from "./local-sync.js";
 import {
   SAVED_COLORS_KEY,
   customColors,
   readSavedColors,
 } from "./saved-colors.js";
 let queue = Promise.resolve();
+function serial(work) {
+  const task = queue.then(work);
+  queue = task.catch(() => {});
+  return task;
+}
+const sync = createLocalSync(browser, serial);
+const syncUI = (sender) =>
+  ["sidebar.html", "sync.html"].some(
+    (file) => sender?.url?.split("?")[0] === browser.runtime.getURL(file),
+  );
 onMessage((msg, sender) => {
+  if (msg?.type?.startsWith("sync-")) {
+    if (!syncUI(sender))
+      return Promise.reject(new Error("Open local sync from Glint."));
+    if (msg.type === "sync-now")
+      return sync.run().then((status) => ({ ok: true, status }));
+    if (msg.type === "sync-conflicts") return sync.conflicts(msg.after);
+    return serial(async () => {
+      if (msg.type === "sync-connect") {
+        await ensureIdentityMigration(browser.storage.local);
+        return { ok: true, status: await sync.connect() };
+      }
+      if (msg.type === "sync-pause")
+        return { ok: true, status: await sync.pause(msg.paused) };
+      if (msg.type === "sync-status")
+        return { ok: true, status: await sync.status() };
+      throw new Error("Unknown sync command");
+    }).then((result) => {
+      if (msg.type !== "sync-status") void sync.run();
+      return result;
+    });
+  }
   if (
     ![
       "save",
@@ -28,7 +60,7 @@ onMessage((msg, sender) => {
     ].includes(msg?.type)
   )
     return;
-  const task = queue.then(async () => {
+  const task = serial(async () => {
     await ensureIdentityMigration(browser.storage.local);
     if (msg.type === "delete-saved-color") {
       const [color] = customColors([msg.color]);
@@ -49,7 +81,7 @@ onMessage((msg, sender) => {
       return { colors };
     }
     if (msg.type === "recovery-preview" || msg.type === "recovery-confirm")
-      return recover(msg, sender);
+      return recover(msg, sender, sync.commit);
     if (msg.type === "load") {
       if (
         typeof msg.conversation !== "string" ||
@@ -104,7 +136,7 @@ onMessage((msg, sender) => {
       const merge = await importChanges(msg.backup, () =>
         browser.storage.local.get(null),
       );
-      if (merge.added) await browser.storage.local.set(merge.changes);
+      if (merge.added) await sync.commit(merge.changes);
       return { added: merge.added, skipped: merge.skipped };
     }
     if (msg.type === "library") {
@@ -167,14 +199,23 @@ onMessage((msg, sender) => {
       if (summary) summaries.push(summary);
       changes[LIBRARY_KEY] = summaries;
     }
-    await browser.storage.local.set(changes);
+    await sync.commit(changes);
   });
-  queue = task.then(
-    () => {},
-    () => {},
-  );
-  return task.then((result) => ({ ok: true, ...result }));
+  return task.then((result) => {
+    if (
+      ["save", "update", "delete", "import", "recovery-confirm"].includes(
+        msg.type,
+      )
+    )
+      void sync.run();
+    return { ok: true, ...result };
+  });
 });
+browser.runtime.onStartup?.addListener(() => void sync.run());
+browser.windows?.onFocusChanged?.addListener((id) => {
+  if (id !== -1) void sync.run();
+});
+browser.tabs?.onActivated?.addListener(() => void sync.run());
 async function highlight(tab) {
   if (tab?.id)
     await browser.tabs

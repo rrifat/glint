@@ -215,7 +215,7 @@ test("sidebar loads groups on demand, bounds cards, and preserves focused note d
     w.eval(sidebar);
     await settle();
     assert.equal(libraryReads, 0);
-    assert.deepEqual(reads, [`annotations:${current}`]);
+    assert.deepEqual(reads, ["glint-local-sync-v1", `annotations:${current}`]);
     assert.equal(w.document.querySelectorAll("article").length, 25);
     assert.equal(w.document.querySelectorAll("textarea").length, 0);
     const editor = w.document.querySelector(".editor");

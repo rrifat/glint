@@ -15,6 +15,8 @@ const files = [
   "transfer-page.js",
   "sidebar.html",
   "transfer.html",
+  "sync.html",
+  "sync-page.js",
   "highlights.css",
   "sidebar.css",
   "transfer.css",

@@ -4,7 +4,7 @@
 
 See [AGENTS.md](AGENTS.md) for the architecture decisions, memory requirements, known gaps and agent handoff. The sidebar uses plain JavaScript and CSS; do not add a UI framework without an explicit, documented need.
 
-A Firefox 140+ and desktop Chromium 116+ extension with a selection palette, Alt+Shift+H, selection context menu, persistent semantic anchors, CSS highlights, and a native JavaScript sidebar with colours and notes. Highlights are stored locally in each browser profile. Export reading copies for Apple Notes or Markdown apps, or use a Glint JSON backup to transfer highlights between browsers. Automatic sync is not implemented.
+A Firefox 140+ and desktop Chromium 116+ extension with a selection palette, Alt+Shift+H, selection context menu, persistent semantic anchors, CSS highlights, and a native JavaScript sidebar with colours and notes. Highlights are stored locally in each browser profile. Export reading copies for Apple Notes or Markdown apps, or use a Glint JSON backup to transfer highlights between browsers. Optional same-Mac Zen–Helium synchronization is available through an on-demand local helper; see [local sync setup](docs/local-sync.md).
 
 ## Develop and load
 
@@ -36,7 +36,7 @@ These are snapshots: new highlights require another export, repeated Notes impor
 
 JSON preserves quote/context/offset anchors, conversation and message identity, colours, notes, URLs and IDs. Imports validate the complete file before writing, accept up to 10 MB and 20,000 highlights, and add missing IDs within each conversation. Existing local entries win, including their notes and colours. Imports do not propagate edits or deletions; importing an old backup may restore deleted entries. A library that exceeds the limit can be exported by individual conversation. Large-library export memory has not been profiled.
 
-Export/import is manual transfer, not ongoing synchronization. Browser-managed `storage.sync` is not a shared Firefox–Chromium store, and [Chrome limits it to about 100 KB total / 8 KB per item](https://developer.chrome.com/docs/extensions/reference/api/storage). A future automatic sync implementation needs an explicit destination, authentication and conflict/deletion handling. No server, cloud SDK, analytics or background polling has been added.
+Export/import is manual transfer, not ongoing synchronization. Browser-managed `storage.sync` is not a shared Firefox–Chromium store, and [Chrome limits it to about 100 KB total / 8 KB per item](https://developer.chrome.com/docs/extensions/reference/api/storage). Optional local sync uses a shared SQLite database on your Mac and an on-demand native helper, with durable queues and conflict/deletion handling. No server, cloud SDK, analytics or background polling has been added. See [setup and failure behaviour](docs/local-sync.md).
 
 ## Highlight controls
 
@@ -54,9 +54,9 @@ The default view reads only the current conversation and initially renders up to
 
 After updating the extension, run `npm run build`, reload the extension in `about:debugging`, then reload any pages that were already open. Close an already-open sidebar once; the toolbar now uses a popup and installation no longer opens the sidebar automatically. This controls the extension's panel, not Zen's own tab/sidebar toolbar.
 
-Run `npm test` for anchor, editing, colour, storage migration and sidebar tests and `npm run check` for JavaScript syntax checks. Rebuild and reload the temporary extension after changes. Temporary add-ons must be loaded again after restarting Firefox; use a signed package for permanent installation.
+On macOS, `npm test` first builds the Swift helper using Command Line Tools. Run `npm test` for anchor, editing, colour, storage migration and sidebar tests and `npm run check` for JavaScript syntax checks. Rebuild and reload the temporary extension after changes. Temporary add-ons must be loaded again after restarting Firefox; use a signed package for permanent installation.
 
-Version 0.3.4 packages are `glint-0.3.4-firefox.xpi` (unsigned) and `glint-0.3.4-chromium.zip` (extract before loading unpacked). Older packages may remain locally and are ignored by Git. No upload or signing has been performed.
+Version 0.4.0 packages are `glint-0.4.0-firefox.xpi` (unsigned) and `glint-0.4.0-chromium.zip` (extract before loading unpacked). Older packages may remain locally and are ignored by Git. No upload or signing has been performed.
 
 Glint was previously named Persistent Highlighter. Its Firefox extension ID and storage format remain unchanged so the rename preserves existing highlights when updating the same installation.
 
@@ -84,7 +84,7 @@ Version 0.3.4 fixes ID-less message matches overwriting one another during resto
 
 ## Transfer and Chromium verification
 
-Run `npm test`, `npm run check` and `npm run build`. `npm run package` also builds and produces versioned Firefox XPI and Chromium ZIP files, checking their contents against the build.
+On macOS, `npm test` first builds the Swift helper using Command Line Tools. Run `npm test`, `npm run check` and `npm run build`. `npm run package` also builds and produces versioned Firefox XPI and Chromium ZIP files, checking their contents against the build.
 
 An installed-extension smoke test is available as `node scripts/browser-smoke.js /path/to/chromium`. It needs permission to launch a headless browser and a loopback HTTP fixture. It creates a fresh temporary profile, uses generated test passages only, and leaves its profile/downloads in the printed temporary directory for inspection. Use a Chromium executable that accepts `--load-extension` (some branded Chrome releases restrict this flag).
 
@@ -103,6 +103,6 @@ Verified on macOS 14.8.9 with Helium 0.16.6.1 / Chromium 152.0.7977.82: installe
 - Replace a highlighted message DOM node, and remove/reinsert it; verify automatic restoration.
 - Test ChatGPT, Claude, Gemini and DeepSeek against current signed-in pages, including long lazy-loaded conversations and provider/project URL changes.
 
-Only top-level HTTP(S) documents are supported. Browser-protected pages, form controls, editable areas, shadow DOM and iframe text are excluded. The extension requests access to web pages to restore highlights automatically, and tabs access to follow the active conversation. No analytics, remote services or synchronization are included.
+Only top-level HTTP(S) documents are supported. Browser-protected pages, form controls, editable areas, shadow DOM and iframe text are excluded. The extension requests access to web pages to restore highlights automatically, and tabs access to follow the active conversation. No analytics or remote services are included. Optional local synchronization requires the separately installed helper and explicit connection in each browser.
 
 Sidebar and palette layouts were checked using sample data in headless Zen 1.22b on macOS 14.8.9. Automated DOM tests do not verify the installed extension, native colour-picker interaction, current signed-in provider pages, or RAM use; those live checks remain outstanding.

@@ -23,7 +23,7 @@ for (const [outdir, manifest, target] of [
     ...["highlights.css", "sidebar.css", "transfer.css"].map((file) =>
       cp(`public/${file}`, `${outdir}/${file}`),
     ),
-    ...["sidebar.html", "transfer.html"].map((file) =>
+    ...["sidebar.html", "transfer.html", "sync.html"].map((file) =>
       cp(file, `${outdir}/${file}`),
     ),
   ]);
@@ -33,6 +33,7 @@ for (const [outdir, manifest, target] of [
       "src/background.js",
       "src/sidebar.js",
       "src/transfer-page.js",
+      "src/sync-page.js",
     ],
     bundle: true,
     outdir,

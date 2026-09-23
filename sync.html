@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Glint — Local sync</title><link rel="stylesheet" href="sidebar.css"><link rel="stylesheet" href="transfer.css"></head>
+<body><header><h1>Sync on this Mac</h1><p>Share highlights and notes between Zen and Helium.</p></header>
+<main class="content">
+<section><h2>Local sharing</h2><p>The Glint helper must be installed once on this Mac. It runs only during exchanges. No cloud account or background polling is used.</p>
+<p>Install the helper using the local-sync instructions included with Glint. This browser’s extension ID: <code id="extension-id"></code></p>
+<p>Connecting merges this browser’s existing highlights into the shared library. Different copies with the same ID are preserved for review. Export a backup before connecting.</p>
+<div class="transfer-actions"><button id="connect">Connect this browser</button><button id="sync" hidden>Sync now</button><button id="pause" hidden>Pause sharing</button><button id="export">Export &amp; transfer</button></div>
+<p id="status" role="status"></p><p id="error" role="alert"></p>
+<p>If sharing fails, changes remain on this browser’s disk. Keep or reopen the originating browser until it confirms sharing. Another browser cannot retrieve changes that have not reached the shared database.</p>
+<p>Pausing stops exchanges but keeps recording pending edits. Saved palette preferences remain browser-local. Apple Notes export is unchanged.</p></section>
+<section><h2>Preserved conflicting versions</h2><p>Conflicting notes and edits to deleted highlights are kept here instead of silently overwriting another version. Restore a version only if you want a new, independent highlight.</p><button id="review">Review next five</button><div id="conflicts"></div></section>
+</main><script src="sync-page.js"></script></body></html>

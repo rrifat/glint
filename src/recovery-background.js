@@ -14,7 +14,11 @@ async function fingerprint(rows) {
 }
 // Called inside the existing serialized storage queue. No background cache or
 // saved preview is needed: confirmation re-reads and rechecks its inputs.
-export async function recover(msg, sender) {
+export async function recover(
+  msg,
+  sender,
+  commit = (changes) => browser.storage.local.set(changes),
+) {
   if (sender?.url?.split("?")[0] !== browser.runtime.getURL("sidebar.html"))
     throw new Error("Open recovery from Glint’s popup or sidebar.");
   const { target, source } = msg;
@@ -83,7 +87,7 @@ export async function recover(msg, sender) {
         ...index.filter((item) => item.conversation !== target.conversation),
         summarize(target.conversation, result.rows),
       ];
-    await browser.storage.local.set(changes);
+    await commit(changes);
   }
   return { added: result.added, skipped: result.skipped };
 }

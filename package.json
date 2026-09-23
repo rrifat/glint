@@ -1,10 +1,13 @@
 {
   "name": "glint",
-  "version": "0.3.4",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "node scripts/build.js",
+    "build:native": "node scripts/build-native.js",
+    "package:native": "npm run build:native && node scripts/package-native.js",
+    "pretest": "node scripts/build-native.js --if-supported",
     "package": "npm run build && node scripts/package.js",
     "test": "node --test tests/*.test.js",
     "check": "node scripts/check.js"
