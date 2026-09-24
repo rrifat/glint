@@ -22,6 +22,8 @@ node scripts/install-native.js --chromium-id=YOUR_HELIUM_EXTENSION_ID
 
 The command-line Swift compiler is needed only to build the helper. Full Xcode is not required. The build handles an identical obsolete Swift module-map left by some Command Line Tools upgrades using a compiler-only virtual overlay; it does not modify Apple’s files.
 
+If SourceKit reports that CryptoKit's SDK is unsupported while `npm run build:native` succeeds, check the underlying diagnostics for a duplicate `SwiftBridging` module. SourceKit also needs the build's overlay on affected installations. In a local `.sourcekit-lsp/config.json`, set `fallbackBuildSystem.swiftCompilerFlags` to `["-vfsoverlay", "/absolute/path/to/glint/build/swift-overlay.json", "-module-cache-path", "/absolute/path/to/glint/build/swift-cache"]`, replacing the paths with this checkout's paths, then restart the editor's language server. Run the native build first to generate the overlay. This machine-specific config is ignored by Git; regenerate the build files after cleaning `build/`, and remove the overlay setting once the Command Line Tools installation is repaired.
+
 ## What is installed
 
 - Executable: `~/Library/Application Support/Glint/glint-sync`

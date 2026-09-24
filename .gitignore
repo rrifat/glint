@@ -4,3 +4,5 @@ dist-chromium/
 *.[xz][pi][ip]
 .DS_Store
 build/
+# Machine-specific SourceKit compiler paths.
+.sourcekit-lsp/config.json
