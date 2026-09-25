@@ -6,3 +6,4 @@ dist-chromium/
 build/
 # Machine-specific SourceKit compiler paths.
 .sourcekit-lsp/config.json
+compile_commands.json

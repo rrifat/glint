@@ -4,7 +4,7 @@
 
 See [AGENTS.md](AGENTS.md) for the architecture decisions, memory requirements, known gaps and agent handoff. The sidebar uses plain JavaScript and CSS; do not add a UI framework without an explicit, documented need.
 
-A Firefox 140+ and desktop Chromium 116+ extension with a selection palette, Alt+Shift+H, selection context menu, persistent semantic anchors, CSS highlights, and a native JavaScript sidebar with colours and notes. Highlights are stored locally in each browser profile. Export reading copies for Apple Notes or Markdown apps, or use a Glint JSON backup to transfer highlights between browsers. Optional same-Mac Zen–Helium synchronization is available through an on-demand local helper; see [local sync setup](docs/local-sync.md).
+A Firefox 140+ and desktop Chromium 116+ extension with a selection palette, Alt+Shift+H, selection context menu, persistent semantic anchors, CSS highlights, and a native JavaScript sidebar with colours and notes. Highlights are stored locally in each browser profile. Export reading copies for Apple Notes or Markdown apps, or use a Glint JSON backup to transfer highlights between browsers. Optional same-Mac browser synchronization is available through the Glint for Mac setup app and an on-demand local helper; see [local sync setup](docs/local-sync.md).
 
 ## Develop and load
 
@@ -16,6 +16,12 @@ A Firefox 140+ and desktop Chromium 116+ extension with a selection palette, Alt
 For desktop Chromium browsers, open their extensions manager (for example, `chrome://extensions`), enable **Developer mode**, choose **Load unpacked**, and select `dist-chromium`. The build generates a Chromium service-worker manifest and a Firefox background-script manifest from the same source. The popup remains the default. Chromium's optional sidebar uses `sidePanel`; if programmatic close is unavailable (before Chromium 141), use the browser's panel close button. Sidebar support varies among Chromium derivatives; the popup and export page work independently of it.
 
 Installing the Chromium build does not automatically copy Firefox's data. Keep the old installation until you have exported and verified your backup.
+
+## Share highlights between browsers on this Mac
+
+Open **Glint for Mac**, click **Set up browsers**, then choose **Glint → Sync on this Mac → Connect this browser** in each browser. Firefox/Zen requests native messaging permission when you connect; Chromium browsers grant it when Glint is installed or updated. Keep the sync page visible to finish the first merge automatically. The setup app also repairs connections and installs helper updates while preserving your shared database.
+
+The installer configures standard Chrome, Chromium, Brave, Edge, Vivaldi, Helium and Firefox/Zen locations. It does not support Safari or other operating systems. Public distribution still requires the actual store identities, a download destination, Apple signing/notarization and browser acceptance. See [setup and compatibility](docs/local-sync.md) and [release preparation](docs/public-release.md).
 
 ## Read highlights on your iPhone
 
@@ -56,7 +62,7 @@ After updating the extension, run `npm run build`, reload the extension in `abou
 
 On macOS, `npm test` first builds the Swift helper using Command Line Tools. Run `npm test` for anchor, editing, colour, storage migration and sidebar tests and `npm run check` for JavaScript syntax checks. Rebuild and reload the temporary extension after changes. Temporary add-ons must be loaded again after restarting Firefox; use a signed package for permanent installation.
 
-Version 0.4.0 packages are `glint-0.4.0-firefox.xpi` (unsigned) and `glint-0.4.0-chromium.zip` (extract before loading unpacked). Older packages may remain locally and are ignored by Git. No upload or signing has been performed.
+Version 0.5.0 preview packages are `glint-0.5.0-firefox.xpi` (unsigned), `glint-0.5.0-chromium.zip` (extract before loading unpacked), and `glint-0.5.0-macos-universal-preview.zip` (Glint for Mac, not notarized). Older packages may remain locally and are ignored by Git. No upload or signing has been performed.
 
 Glint was previously named Persistent Highlighter. Its Firefox extension ID and storage format remain unchanged so the rename preserves existing highlights when updating the same installation.
 

@@ -129,6 +129,29 @@ function client(call, initial = {}) {
   };
 }
 
+test("missing native messaging API reports an update action before writing sync state", async () => {
+  let writes = 0;
+  const browser = {
+    runtime: {},
+    storage: {
+      local: {
+        async get() {
+          return {};
+        },
+        async getKeys() {
+          return [];
+        },
+        async set() {
+          writes++;
+        },
+      },
+    },
+  };
+  const sync = createLocalSync(browser, (work) => work());
+  await assert.rejects(sync.connect(), /has not exposed native messaging/);
+  assert.equal(writes, 0);
+});
+
 test(
   "native helper persists, deduplicates retries, merges independent fields and preserves conflicts",
   { skip: !nativeTest },

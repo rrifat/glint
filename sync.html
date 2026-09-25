@@ -1,13 +1,116 @@
 <!doctype html>
-<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Glint — Local sync</title><link rel="stylesheet" href="sidebar.css"><link rel="stylesheet" href="transfer.css"></head>
-<body><header><h1>Sync on this Mac</h1><p>Share highlights and notes between Zen and Helium.</p></header>
-<main class="content">
-<section><h2>Local sharing</h2><p>The Glint helper must be installed once on this Mac. It runs only during exchanges. No cloud account or background polling is used.</p>
-<p>Install the helper using the local-sync instructions included with Glint. This browser’s extension ID: <code id="extension-id"></code></p>
-<p>Connecting merges this browser’s existing highlights into the shared library. Different copies with the same ID are preserved for review. Export a backup before connecting.</p>
-<div class="transfer-actions"><button id="connect">Connect this browser</button><button id="sync" hidden>Sync now</button><button id="pause" hidden>Pause sharing</button><button id="export">Export &amp; transfer</button></div>
-<p id="status" role="status"></p><p id="error" role="alert"></p>
-<p>If sharing fails, changes remain on this browser’s disk. Keep or reopen the originating browser until it confirms sharing. Another browser cannot retrieve changes that have not reached the shared database.</p>
-<p>Pausing stops exchanges but keeps recording pending edits. Saved palette preferences remain browser-local. Apple Notes export is unchanged.</p></section>
-<section><h2>Preserved conflicting versions</h2><p>Conflicting notes and edits to deleted highlights are kept here instead of silently overwriting another version. Restore a version only if you want a new, independent highlight.</p><button id="review">Review next five</button><div id="conflicts"></div></section>
-</main><script src="sync-page.js"></script></body></html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>Glint — Sync on this Mac</title>
+        <link rel="stylesheet" href="sidebar.css" />
+        <link rel="stylesheet" href="transfer.css" />
+        <link rel="stylesheet" href="sync.css" />
+    </head>
+    <body>
+        <header>
+            <h1>Keep your highlights together.</h1>
+            <p>
+                Share highlights, notes and colours across browsers on this Mac.
+            </p>
+        </header>
+        <main class="content">
+            <section id="setup" hidden>
+                <h2>Set up once on this Mac</h2>
+                <ol>
+                    <li>
+                        Open <strong>Glint for Mac</strong> and choose
+                        <strong>Set up browsers</strong>.
+                    </li>
+                    <li>
+                        Return here and choose
+                        <strong>Connect this browser</strong>. Allow the
+                        connection when your browser asks.
+                    </li>
+                    <li>
+                        Connect Glint in your other browsers. Your existing
+                        highlights will merge.
+                    </li>
+                </ol>
+                <div class="transfer-actions">
+                    <a
+                        id="download"
+                        class="button-link"
+                        hidden
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        >Get Glint for Mac</a
+                    ><a
+                        id="open-setup"
+                        class="button-link"
+                        href="glint-local://setup"
+                        >Open Glint for Mac</a
+                    >
+                </div>
+                <p id="download-note">
+                    Glint for Mac is included as a separate download with this
+                    preview release. Move the app to Applications and open it
+                    once before using the link above.
+                </p>
+                <p class="muted">
+                    Setup includes Chrome, Chromium, Brave, Edge, Vivaldi,
+                    Helium and Firefox/Zen in their standard locations. Safari
+                    and custom browser data folders are not included.
+                </p>
+                <p class="muted">
+                    Already installed? Open Glint for Mac and choose
+                    <strong>Repair browser connections</strong> or run setup
+                    again.
+                </p>
+            </section>
+            <section id="local-sharing">
+                <h2>Sync on this Mac</h2>
+                <p>
+                    Your highlights stay in your Mac account. Glint for Mac runs
+                    its helper only when sharing changes.
+                </p>
+                <p id="status" role="status" aria-live="polite">
+                    Checking connection…
+                </p>
+                <div id="error" role="alert" hidden>
+                    <strong id="error-title"></strong>
+                    <p id="error-message"></p>
+                </div>
+                <div class="transfer-actions">
+                    <button id="connect" disabled>Connect this browser</button
+                    ><button id="sync" hidden>Sync now</button
+                    ><button id="pause" hidden>Pause sharing</button
+                    ><button id="export">Export &amp; transfer</button>
+                </div>
+                <p class="muted">
+                    Export a backup before the first merge. Different edits to
+                    the same highlight are preserved for review. Pausing keeps
+                    changes saved in this browser until you resume.
+                </p>
+                <details>
+                    <summary>Connection help</summary>
+                    <p>
+                        If a connection fails, open Glint for Mac and run setup
+                        again. Keep the source browser installed until it
+                        confirms sharing; other browsers cannot receive changes
+                        that are still waiting there.
+                    </p>
+                    <p>Extension ID: <code id="extension-id"></code></p>
+                    <p id="error-detail"></p>
+                </details>
+            </section>
+            <section>
+                <h2>Preserved conflicting versions</h2>
+                <p>
+                    Conflicting notes and edits to deleted highlights are kept
+                    here. Restore a version to create an independent highlight.
+                </p>
+                <p id="conflict-count"></p>
+                <button id="review" disabled>Review next five</button>
+                <div id="conflicts"></div>
+            </section>
+        </main>
+        <script src="sync-page.js"></script>
+    </body>
+</html>

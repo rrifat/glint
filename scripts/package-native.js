@@ -2,28 +2,101 @@ import {
   mkdtemp,
   mkdir,
   copyFile,
+  cp,
   writeFile,
-  readFile,
-  chmod,
   rename,
+  readFile,
 } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
-import { tmpdir, arch } from "node:os";
-import { join, resolve } from "node:path";
-const { version } = JSON.parse(await readFile("package.json", "utf8"));
-const work = await mkdtemp(join(tmpdir(), "glint-native-package-"));
-const folder = `glint-${version}-macos-${arch()}`;
-const directory = join(work, folder);
-await mkdir(directory);
-await copyFile("build/native/glint-sync", join(directory, "glint-sync"));
-await copyFile("docs/local-sync.md", join(directory, "README.md"));
-await writeFile(
-  join(directory, "install.command"),
-  '#!/bin/bash\nset -eu\ncd -- "$(dirname -- "$0")"\nprintf "Paste Glint extension ID from Helium (Glint > Sync on this Mac): "\nIFS= read -r glint_extension_id\n./glint-sync --install "$glint_extension_id"\nprintf "Press Enter to close."\nIFS= read -r glint_done\n',
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { releaseConfig } from "./release-config.js";
+
+const publicRelease = process.argv.includes("--public");
+const release = await releaseConfig({ publicRelease });
+const signing = process.env.GLINT_SIGNING_IDENTITY;
+const notary = process.env.GLINT_NOTARY_PROFILE;
+if (publicRelease && (!signing || !notary))
+  throw new Error(
+    "Public packaging requires GLINT_SIGNING_IDENTITY and GLINT_NOTARY_PROFILE (a Keychain profile, never a password).",
+  );
+if (notary && !signing)
+  throw new Error("Notarization requires a Developer ID signing identity.");
+const work = await mkdtemp(join(tmpdir(), "glint-mac-package-"));
+const app = join(work, "Glint for Mac.app");
+// Explicit inputs prevent stale build files or local metadata entering the release.
+for (const file of [
+  "Contents/Info.plist",
+  "Contents/MacOS/GlintSetup",
+  "Contents/Resources/glint-sync",
+  "Contents/Resources/browsers.json",
+  "Contents/Resources/release.json",
+]) {
+  await mkdir(join(app, dirname(file)), { recursive: true });
+  await copyFile(join("build/native/Glint for Mac.app", file), join(app, file));
+}
+const bundled = JSON.parse(
+  await readFile(join(app, "Contents/Resources/release.json"), "utf8"),
 );
-await chmod(join(directory, "install.command"), 0o700);
-const archive = join(work, `${folder}.zip`);
-execFileSync("zip", ["-q", "-r", archive, folder], { cwd: work });
-execFileSync("unzip", ["-t", archive]);
-await rename(archive, resolve(`${folder}.zip`));
-console.log(`Created ${folder}.zip (unsigned local build).`);
+if (JSON.stringify(bundled) !== JSON.stringify(release))
+  throw new Error(
+    "Rebuild the native app with matching public/preview settings before packaging.",
+  );
+for (const file of [
+  "Contents/MacOS/GlintSetup",
+  "Contents/Resources/glint-sync",
+])
+  execFileSync("xcrun", [
+    "lipo",
+    join(app, file),
+    "-verify_arch",
+    "arm64",
+    "x86_64",
+  ]);
+if (signing) {
+  for (const file of [join(app, "Contents/Resources/glint-sync"), app])
+    execFileSync(
+      "codesign",
+      [
+        "--force",
+        "--options",
+        "runtime",
+        "--timestamp",
+        "--sign",
+        signing,
+        file,
+      ],
+      { stdio: "inherit" },
+    );
+  execFileSync("codesign", ["--verify", "--deep", "--strict", app], {
+    stdio: "inherit",
+  });
+}
+if (notary) {
+  const upload = join(work, "notarize.zip");
+  execFileSync("ditto", ["-c", "-k", "--keepParent", app, upload]);
+  execFileSync(
+    "xcrun",
+    ["notarytool", "submit", upload, "--keychain-profile", notary, "--wait"],
+    { stdio: "inherit" },
+  );
+  execFileSync("xcrun", ["stapler", "staple", app], { stdio: "inherit" });
+  execFileSync("xcrun", ["stapler", "validate", app], { stdio: "inherit" });
+  execFileSync("spctl", ["--assess", "--type", "execute", "--verbose", app], {
+    stdio: "inherit",
+  });
+}
+const folder = join(work, `glint-${release.version}-macos-universal`);
+await cp(app, join(folder, "Glint for Mac.app"), { recursive: true });
+await writeFile(
+  join(folder, "Start here.txt"),
+  `Glint for Mac ${release.version}\n\n1. Move Glint for Mac.app to Applications and open it.\n2. Click Set up browsers.\n3. In each browser, open Glint > Sync on this Mac > Connect this browser.\n\nOpen the app again to repair connections or install an updated helper.\nSetup preserves existing highlights and the shared database. No Terminal commands or extension IDs are needed for the configured Glint release.\n\n${notary ? "Signed and notarized." : "PREVIEW: This download has not been notarized for public distribution."}\n`,
+);
+const name = `glint-${release.version}-macos-universal${publicRelease ? "" : "-preview"}.zip`;
+const archive = join(work, name);
+execFileSync("ditto", ["-c", "-k", "--keepParent", folder, archive]);
+execFileSync("unzip", ["-tq", archive], { stdio: "inherit" });
+await rename(archive, resolve(name));
+console.log(
+  `Created ${name}${notary ? " (signed and notarized)" : " (not notarized; preview only)"}.`,
+);

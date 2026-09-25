@@ -1,11 +1,15 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile, copyFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { releaseConfig } from "./release-config.js";
 if (process.platform !== "darwin") {
   if (process.argv.includes("--if-supported")) process.exit(0);
   throw new Error("The local helper currently supports macOS only.");
 }
 await mkdir("build/native", { recursive: true });
+const release = await releaseConfig({
+  publicRelease: process.argv.includes("--public"),
+});
 const flags = [];
 // Some upgraded Command Line Tools retain an obsolete duplicate module map.
 // Hide only that identical obsolete file from the compiler's virtual view;
@@ -36,20 +40,103 @@ try {
 } catch {
   /* A normal toolchain needs no overlay. */
 }
-execFileSync(
-  "xcrun",
-  [
-    "swiftc",
+const app = "build/native/Glint for Mac.app/Contents";
+await mkdir(`${app}/MacOS`, { recursive: true });
+await mkdir(`${app}/Resources`, { recursive: true });
+const architectures = process.argv.includes("--universal")
+  ? ["arm64", "x86_64"]
+  : [process.arch === "arm64" ? "arm64" : "x86_64"];
+const compilationCommands = [];
+const swiftCompiler = execFileSync("xcrun", ["-f", "swiftc"], {
+  encoding: "utf8",
+}).trim();
+const sdk = execFileSync("xcrun", ["--show-sdk-path"], {
+  encoding: "utf8",
+}).trim();
+const hostArchitecture = process.arch === "arm64" ? "arm64" : "x86_64";
+for (const [name, inputs] of [
+  ["glint-sync", ["native/GlintSync.swift"]],
+  ["GlintSetup", ["native/SetupCore.swift", "native/GlintSetup.swift"]],
+]) {
+  const outputs = [];
+  for (const arch of architectures) {
+    const output = `build/native/${name}-${arch}`;
+    execFileSync(
+      "xcrun",
+      [
+        "swiftc",
+        "-O",
+        ...flags,
+        "-target",
+        `${arch}-apple-macosx11.0`,
+        "-module-cache-path",
+        resolve("build/swift-cache"),
+        ...inputs,
+        "-o",
+        output,
+      ],
+      { stdio: "inherit" },
+    );
+    outputs.push(output);
+  }
+  const output =
+    name === "glint-sync"
+      ? "build/native/glint-sync"
+      : `${app}/MacOS/GlintSetup`;
+  if (outputs.length === 1) await copyFile(outputs[0], output);
+  else
+    execFileSync("xcrun", ["lipo", "-create", ...outputs, "-output", output]);
+  // SourceKit needs the complete target's source list, not single-file fallback flags.
+  const argumentsForEditor = [
+    swiftCompiler,
     "-O",
     ...flags,
+    "-target",
+    `${hostArchitecture}-apple-macosx11.0`,
+    "-sdk",
+    sdk,
     "-module-cache-path",
     resolve("build/swift-cache"),
-    "native/GlintSync.swift",
+    ...inputs.map((input) => resolve(input)),
     "-o",
-    "build/native/glint-sync",
-  ],
-  { stdio: "inherit" },
+    resolve(output),
+  ];
+  for (const input of inputs)
+    compilationCommands.push({
+      directory: process.cwd(),
+      file: resolve(input),
+      arguments: argumentsForEditor,
+    });
+}
+await copyFile("build/native/glint-sync", `${app}/Resources/glint-sync`);
+await copyFile("native/browsers.json", `${app}/Resources/browsers.json`);
+await writeFile(
+  `${app}/Resources/release.json`,
+  JSON.stringify(release, null, 2),
+);
+await writeFile(
+  `${app}/Info.plist`,
+  `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>GlintSetup</string>
+<key>CFBundleIdentifier</key><string>com.glint.setup</string>
+<key>CFBundleName</key><string>Glint for Mac</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>${release.version}</string>
+<key>CFBundleVersion</key><string>${release.version}</string>
+<key>LSMinimumSystemVersion</key><string>11.0</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>CFBundleURLTypes</key><array><dict>
+<key>CFBundleURLName</key><string>Glint setup</string>
+<key>CFBundleURLSchemes</key><array><string>glint-local</string></array>
+</dict></array>
+</dict></plist>\n`,
+);
+await writeFile(
+  "compile_commands.json",
+  JSON.stringify(compilationCommands, null, 2) + "\n",
 );
 console.log(
-  "Built build/native/glint-sync (uses macOS Swift and SQLite libraries).",
+  `Built Glint helper and Glint for Mac (${architectures.join(" + ")}, ${release.channel}).`,
 );

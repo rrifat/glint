@@ -1,0 +1,56 @@
+.button-link {
+    display: inline-block;
+    padding: 9px 12px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    color: var(--text);
+    text-decoration: none;
+    background: var(--surface);
+}
+.button-link:hover {
+    border-color: currentColor;
+}
+.button-link:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 3px;
+}
+[hidden] {
+    display: none !important;
+}
+ol {
+    padding-left: 22px;
+}
+li {
+    margin: 10px 0;
+    line-height: 1.6;
+}
+.muted {
+    color: var(--muted);
+}
+#status {
+    font-weight: 600;
+    line-height: 1.6;
+}
+#error {
+    border-left: 3px solid #d65b45;
+    padding: 10px 14px;
+    margin: 14px 0;
+}
+#error p {
+    margin-bottom: 0;
+}
+summary {
+    cursor: pointer;
+    padding: 6px 0;
+}
+details {
+    margin-top: 18px;
+}
+code {
+    font-size: 12px;
+}
+#conflicts article {
+    border-top: 1px solid var(--line);
+    margin-top: 18px;
+    padding-top: 12px;
+}

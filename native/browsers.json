@@ -1,0 +1,9 @@
+[
+  { "name": "Firefox / Zen", "folder": "Mozilla", "engine": "firefox" },
+  { "name": "Chrome", "folder": "Google/Chrome", "engine": "chromium" },
+  { "name": "Chromium", "folder": "Chromium", "engine": "chromium" },
+  { "name": "Brave", "folder": "BraveSoftware/Brave-Browser", "engine": "chromium" },
+  { "name": "Microsoft Edge", "folder": "Microsoft Edge", "engine": "chromium" },
+  { "name": "Vivaldi", "folder": "Vivaldi", "engine": "chromium" },
+  { "name": "Helium", "folder": "net.imput.helium", "engine": "chromium" }
+]

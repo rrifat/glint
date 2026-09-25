@@ -38,9 +38,15 @@ export function createLocalSync(browser, serial) {
       error: s?.error || "",
       more: !!s?.more,
       conflicts: s?.conflicts || 0,
+      cursor: s?.cursor || 0,
+      remainingConversations: s?.bootstrap.length || 0,
     };
   }
   async function native(message) {
+    if (typeof browser.runtime.sendNativeMessage !== "function")
+      throw new Error(
+        "This browser has not exposed native messaging to Glint. Reload the updated Glint extension from the extensions page, then reopen Sync on this Mac.",
+      );
     const result = await browser.runtime.sendNativeMessage(HOST, {
       protocol: 1,
       ...message,

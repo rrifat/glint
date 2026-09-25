@@ -279,81 +279,14 @@ func readExactly(_ count: Int) throws -> Data {
     }
     return data
 }
-// Explicit installation; never invoked by a browser message. No Node/Python runtime.
+// Setup belongs to Glint for Mac. Keep native messaging restricted to data exchange.
 if CommandLine.arguments.dropFirst().first == "--install" {
-    do {
-        guard CommandLine.arguments.count >= 3,
-            CommandLine.arguments[2].range(of: "^[a-p]{32}$", options: .regularExpression) != nil
-        else {
-            try fail("Usage: glint-sync --install HELIUM_EXTENSION_ID [--dry-run]")
-        }
-        let fm = FileManager.default
-        let support = fm.homeDirectoryForCurrentUser.appendingPathComponent(
-            "Library/Application Support")
-        let directory = support.appendingPathComponent("Glint")
-        let destination = directory.appendingPathComponent("glint-sync")
-        let database = directory.appendingPathComponent("highlights.sqlite").path
-        let identity = "chrome-extension://\(CommandLine.arguments[2])/"
-        var entries = [(URL, [String: Any])]()
-        for (folder, permission) in [
-            ("Mozilla", "allowed_extensions"), ("net.imput.helium", "allowed_origins"),
-        ] {
-            let path = support.appendingPathComponent(
-                "\(folder)/NativeMessagingHosts/com.glint.sync.json")
-            var allowed =
-                permission == "allowed_extensions" ? ["persistent-highlighter@local"] : [identity]
-            if fm.fileExists(atPath: path.path) {
-                let previous = try object(String(contentsOf: path, encoding: .utf8))
-                guard previous["name"] as? String == "com.glint.sync",
-                    previous["path"] as? String == destination.path
-                else {
-                    try fail("Refusing to overwrite another helper registration")
-                }
-                if permission == "allowed_origins" {
-                    allowed = Array(Set(allowed + (previous[permission] as? [String] ?? [])))
-                        .sorted()
-                }
-            }
-            entries.append(
-                (
-                    path,
-                    [
-                        "name": "com.glint.sync", "description": "Glint on-demand local sharing",
-                        "path": destination.path, "type": "stdio", permission: allowed,
-                    ]
-                ))
-        }
-        print("Helper: \(destination.path)\nDatabase (preserved): \(database)")
-        for (path, _) in entries { print("Registration: \(path.path)") }
-        if !CommandLine.arguments.contains("--dry-run") {
-            try fm.createDirectory(
-                at: directory, withIntermediateDirectories: true,
-                attributes: [.posixPermissions: 0o700])
-            let source = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
-            if source.path != destination.path {
-                try Data(contentsOf: source).write(to: destination, options: .atomic)
-                try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: destination.path)
-            }
-            try Data(json(["database": database]).utf8).write(
-                to: directory.appendingPathComponent("config.json"), options: .atomic)
-            for (path, registration) in entries {
-                try fm.createDirectory(
-                    at: path.deletingLastPathComponent(), withIntermediateDirectories: true,
-                    attributes: [.posixPermissions: 0o700])
-                try Data(json(registration).utf8).write(to: path, options: .atomic)
-            }
-            print(
-                "Installed. Open Glint → Sync on this Mac → Connect this browser in Zen and Helium."
-            )
-        }
-        exit(0)
-    } catch {
-        fputs(
-            ((error as? Failure)?.message ?? "Installation failed; check directory permissions")
-                + "\n", stderr)
-        exit(1)
-    }
+    fputs(
+        "Open Glint for Mac and choose Set up browsers. The helper no longer performs installation.\n",
+        stderr)
+    exit(1)
 }
+
 do {
     let header = try readExactly(4)
     let length = header.withUnsafeBytes { Int($0.loadUnaligned(as: UInt32.self).littleEndian) }

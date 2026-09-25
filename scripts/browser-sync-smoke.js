@@ -26,10 +26,13 @@ const server = createServer((request, response) => {
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const sourceURL = `http://127.0.0.1:${server.address().port}/`;
+const chromiumExecutable =
+  process.argv[2] || "/Applications/Helium.app/Contents/MacOS/Helium";
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(fn) {
   let last;
-  for (let i = 0; i < 120; i++) {
+  const deadline = Date.now() + 20000;
+  for (let i = 0; i < 120 && Date.now() < deadline; i++) {
     try {
       const value = await fn();
       if (value) return value;
@@ -59,9 +62,18 @@ async function extension(source, name) {
   const manifest = JSON.parse(
     await readFile(join(dest, "manifest.json"), "utf8"),
   );
-  // Grant native messaging in the test fixture to avoid an interactive permission dialog.
-  manifest.permissions.push("nativeMessaging");
-  delete manifest.optional_permissions;
+  // Firefox's optional grant needs an interactive prompt, so pregrant only in
+  // that disposable fixture. Chromium must carry its shipped required grant.
+  if (manifest.optional_permissions?.includes("nativeMessaging")) {
+    manifest.permissions.push("nativeMessaging");
+    manifest.optional_permissions = manifest.optional_permissions.filter(
+      (permission) => permission !== "nativeMessaging",
+    );
+    if (!manifest.optional_permissions.length)
+      delete manifest.optional_permissions;
+  } else {
+    assert.ok(manifest.permissions.includes("nativeMessaging"));
+  }
   await writeFile(join(dest, "manifest.json"), JSON.stringify(manifest));
   for (const file of await readdir(dest))
     if (file.endsWith(".js")) {
@@ -92,9 +104,9 @@ async function register(directory, value) {
 async function chromium(extension) {
   const profile = join(work, "helium-profile");
   const child = launch(
-    "/Applications/Helium.app/Contents/MacOS/Helium",
+    chromiumExecutable,
     [
-      "--headless=new",
+      ...(process.argv.includes("--headed") ? [] : ["--headless=new"]),
       "--no-first-run",
       "--no-default-browser-check",
       `--user-data-dir=${profile}`,
@@ -146,14 +158,11 @@ async function chromium(extension) {
   console.log(version.product);
   const worker = await until(async () =>
     (await command("Target.getTargets")).targetInfos.find(
-      (t) => t.type === "service_worker",
+      (t) => t.type === "service_worker" && t.url.endsWith("/background.js"),
     ),
   );
   const extensionId = new URL(worker.url).host;
-  // Chromium's native host lookup uses its configured user data directory.
-  await register(join(profile, "NativeMessagingHosts"), {
-    allowed_origins: [`chrome-extension://${extensionId}/`],
-  });
+  console.log(`Testing Glint extension ${extensionId}`);
   const { targetId } = await command("Target.createTarget", {
     url: `chrome-extension://${extensionId}/sync.html`,
   });
@@ -161,10 +170,16 @@ async function chromium(extension) {
     targetId,
     flatten: true,
   });
+  await command("Page.bringToFront", {}, sessionId);
   async function evaluate(expression) {
     const r = await command(
       "Runtime.evaluate",
-      { expression, awaitPromise: true, returnByValue: true },
+      {
+        expression,
+        awaitPromise: true,
+        returnByValue: true,
+        userGesture: true,
+      },
       sessionId,
     );
     if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails));
@@ -174,6 +189,58 @@ async function chromium(extension) {
     evaluate(
       "typeof chrome.runtime.sendMessage === 'function' && document.readyState === 'complete'",
     ),
+  );
+  console.log("Sync page loaded.");
+  // Exercise the real setup error and recovery UI, not just background messages.
+  await until(() => evaluate('!document.getElementById("connect").disabled'));
+  await evaluate('document.getElementById("connect").click()');
+  await until(async () => {
+    const title = await evaluate(
+      'document.getElementById("error-title").textContent',
+    );
+    if (title && !title.includes("Set up Glint"))
+      throw new Error(
+        await evaluate('document.getElementById("error-detail").textContent'),
+      );
+    return title.includes("Set up Glint");
+  });
+  console.log("Missing-helper guidance displayed.");
+  assert.equal(
+    await evaluate('document.getElementById("setup").hidden'),
+    false,
+  );
+  assert.equal(
+    await evaluate(
+      'document.getElementById("status").textContent.includes("Shared successfully")',
+    ),
+    false,
+  );
+  const screenshot = await command(
+    "Page.captureScreenshot",
+    { captureBeyondViewport: true },
+    sessionId,
+  );
+  await writeFile(
+    join(work, "sync-setup.png"),
+    Buffer.from(screenshot.data, "base64"),
+  );
+  // 170 pre-existing records need more than one 40-exchange background run.
+  await evaluate(
+    `chrome.storage.local.set({"annotations:web:https://bootstrap.example/":Array.from({length:170},(_,i)=>({id:"bootstrap-"+i,conversation:"web:https://bootstrap.example/",provider:"web",scope:"page",messageId:null,url:"https://bootstrap.example/",title:"Bootstrap fixture",color:"yellow",note:"fixture",createdAt:1,anchor:{exact:"Hello",prefix:"",suffix:"",start:0,end:5}}))})`,
+  );
+  // Chromium's native host lookup uses its configured user data directory.
+  await register(join(profile, "NativeMessagingHosts"), {
+    allowed_origins: [`chrome-extension://${extensionId}/`],
+  });
+  await until(() => evaluate('!document.getElementById("connect").disabled'));
+  await evaluate('document.getElementById("connect").click()');
+  await until(() =>
+    evaluate(
+      'document.getElementById("status").textContent.includes("Shared successfully")',
+    ),
+  );
+  console.log(
+    "PASS: missing-host guidance, retry after registration, automatic 170-highlight first merge.",
   );
   const { sessionId: workerSession } = await command("Target.attachToTarget", {
     targetId: worker.targetId,
@@ -314,6 +381,17 @@ async function firefox(extension) {
     },
   };
 }
+async function cleanup() {
+  for (const child of children) child.kill();
+  for (const path of registrations) await unlink(path).catch(() => {});
+  server.close();
+}
+const watchdog = setTimeout(() => {
+  console.error("Browser test exceeded two minutes; cleaning up.");
+  void cleanup().finally(() => process.exit(1));
+}, 120000);
+for (const signal of ["SIGINT", "SIGTERM"])
+  process.once(signal, () => void cleanup().finally(() => process.exit(1)));
 try {
   await cp("build/native/glint-sync", join(work, "glint-sync"));
   await writeFile(
@@ -370,10 +448,10 @@ try {
     heapSamples.push(await helium.heap());
   }
   const heapReport = {
-    beforeConnection: heapBefore,
+    afterBootstrap: heapBefore,
     afterEach20Exchanges: heapSamples,
     limitation:
-      "Chromium background-worker V8 heap after explicit GC, debugger attached, one highlight. Not total browser/extension RAM or a Firefox memory profile.",
+      "Chromium background-worker V8 heap after explicit GC, debugger attached, 170 bootstrap highlights plus one exchanged highlight. Not total browser/extension RAM or a Firefox memory profile.",
   };
   await writeFile(
     "build/browser-sync-heap.json",
@@ -424,11 +502,10 @@ try {
     ),
   );
   console.log(
-    "PASS: Zen and Helium native messaging, shared database, source-browser closure, passage restoration, note/colour edit, deletion, conflict UI.",
+    `PASS: Zen and ${chromiumExecutable} native messaging, shared database, source-browser closure, passage restoration, note/colour edit, deletion, conflict UI.`,
   );
   console.log(`Disposable test data: ${work}`);
 } finally {
-  for (const child of children) child.kill();
-  for (const path of registrations) await unlink(path).catch(() => {});
-  server.close();
+  clearTimeout(watchdog);
+  await cleanup();
 }

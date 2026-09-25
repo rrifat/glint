@@ -20,6 +20,7 @@ const files = [
   "highlights.css",
   "sidebar.css",
   "transfer.css",
+  "sync.css",
 ];
 for (const [directory, suffix] of [
   ["dist", "firefox.xpi"],
