@@ -446,6 +446,78 @@ try {
   console.log(
     "PASS: generic recovery UI preview, explicit confirmation, preserved original, strict reload restoration, and independent deletion.",
   );
+  // A legacy message anchor must restore even when no provider selector remains.
+  const fallback = {
+    ...row,
+    id: "missing-message-id",
+    scope: "message",
+    messageId: "old-message-id",
+    color: "teal",
+    anchor: {
+      exact: "A saved passage.",
+      prefix: "Hello\n\nworld. ",
+      suffix: "",
+      start: 999,
+      end: 1015,
+    },
+  };
+  assert.equal(
+    (
+      await send({
+        type: "save",
+        conversation: row.conversation,
+        annotation: fallback,
+      })
+    ).ok,
+    true,
+  );
+  await until(
+    async () => (await toPage({ type: "scroll", id: fallback.id })).ok,
+  );
+  assert.equal(
+    await evaluate(
+      source,
+      `getComputedStyle(document.querySelector('p'), '::highlight(ph-teal)').backgroundColor`,
+    ),
+    "rgb(0, 189, 176)",
+  );
+  await command("Page.reload", {}, source);
+  await until(async () => {
+    try {
+      return (await toPage({ type: "scroll", id: fallback.id })).ok;
+    } catch {
+      return false;
+    }
+  });
+  await evaluate(
+    source,
+    `document.body.append(document.querySelector('p').cloneNode(true))`,
+  );
+  assert.match(
+    (await toPage({ type: "scroll", id: fallback.id })).reason,
+    /Multiple passages/,
+  );
+  await evaluate(source, `document.querySelectorAll('p')[1].remove()`);
+  assert.equal((await toPage({ type: "scroll", id: fallback.id })).ok, true);
+  const restored = (await send({ type: "export" })).backup.annotations.find(
+    (a) => a.id === fallback.id,
+  );
+  assert.deepEqual(restored.anchor, fallback.anchor);
+  assert.equal(restored.messageId, fallback.messageId);
+  assert.equal(
+    (
+      await send({
+        type: "delete",
+        conversation: row.conversation,
+        id: fallback.id,
+      })
+    ).ok,
+    true,
+  );
+  assert.equal((await toPage({ type: "scroll", id: fallback.id })).ok, false);
+  console.log(
+    "PASS: missing message ID, whitespace-tolerant context, reload, duplicate rejection, preserved anchors and deletion.",
+  );
   console.log(`Isolated test profile and generated exports: ${work}`);
 } finally {
   child.kill();

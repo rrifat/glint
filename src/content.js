@@ -5,7 +5,7 @@ import { browser, onMessage } from "./browser.js";
 import {
   createAnchor,
   resolveAnchor,
-  resolveAnonymous,
+  contextMatch,
   textIndex,
   rangeFromMatch,
 } from "./anchors.js";
@@ -25,6 +25,8 @@ let conversation = adapter.identity();
 let annotations = [];
 let byMessage = new Map();
 const ranges = new Map();
+const fallbackIds = new Set();
+const fallbackStatuses = new Map();
 let selected = null;
 let selectedText = null;
 let generation = 0;
@@ -487,14 +489,45 @@ function restore(root) {
       ranges.delete(a.id);
   }
 }
-function restoreAnonymous() {
-  const rows = (byMessage.get(null) || []).filter(
+function restoreWithoutIdentity() {
+  const messages = annotations.filter(
     (a) => a.scope === "message" && !a.recovery,
   );
+  if (!messages.length) {
+    fallbackIds.clear();
+    fallbackStatuses.clear();
+    return;
+  }
+  const roots = adapter.roots();
+  const loadedIds = new Set(roots.map((root) => adapter.messageId(root)));
+  // If an original message returns, it takes precedence over a fallback range.
+  for (const root of roots) {
+    const rows = byMessage.get(adapter.messageId(root)) || [];
+    if (rows.some((row) => row.messageId && fallbackIds.has(row.id))) {
+      for (const row of rows) ranges.delete(row.id);
+      restore(root);
+    }
+  }
+  fallbackIds.clear();
+  fallbackStatuses.clear();
+  const rows = messages.filter(
+    (a) => !a.messageId || !loadedIds.has(a.messageId),
+  );
   if (!rows.length) return;
-  const matches = resolveAnonymous(adapter.roots(), rows);
+  // One temporary page index for all missing/anonymous message identities.
+  // Recompute even valid fallback ranges: newly loaded duplicates can invalidate
+  // uniqueness. Never rewrite stored IDs, anchors or offsets from this result.
+  const index = textIndex(document.body);
   for (const row of rows) {
-    if (matches.has(row.id)) ranges.set(row.id, matches.get(row.id));
+    fallbackIds.add(row.id);
+    const match = contextMatch(index.text, row.anchor);
+    fallbackStatuses.set(row.id, match.status);
+    const range = rangeFromMatch(
+      document.body,
+      index,
+      match.status === "matched" ? match : null,
+    );
+    if (range) ranges.set(row.id, range);
     else ranges.delete(row.id);
   }
 }
@@ -508,6 +541,9 @@ async function reload() {
     ranges.clear();
     recoveryStatuses.clear();
     byMessage.clear();
+    fallbackIds.clear();
+    fallbackStatuses.clear();
+    dirty.clear();
     register();
   }
   const rows = await loadConversation(identity, location.href, document.title);
@@ -518,6 +554,8 @@ async function reload() {
   byMessage = new Map();
   ranges.clear();
   recoveryStatuses.clear();
+  fallbackIds.clear();
+  fallbackStatuses.clear();
   for (const a of rows) {
     const group = byMessage.get(a.messageId) || [];
     group.push(a);
@@ -525,7 +563,7 @@ async function reload() {
   }
   for (const root of new Set([document.body, ...adapter.roots()]))
     restore(root);
-  restoreAnonymous();
+  restoreWithoutIdentity();
   register();
 }
 const dirty = new Set();
@@ -559,7 +597,7 @@ const observer = new MutationObserver((records) => {
     for (const root of dirty) if (root.isConnected) restore(root);
     // Page-scoped selections can span several provider messages.
     if (annotations.some((a) => a.scope === "page")) restore(document.body);
-    restoreAnonymous();
+    restoreWithoutIdentity();
     dirty.clear();
     register();
   }, 150);
@@ -619,7 +657,11 @@ onMessage((msg) => {
         return {
           ok: false,
           reason:
-            "Passage is not loaded or its text has changed. Load the message and try again.",
+            fallbackStatuses.get(msg.id) === "ambiguous"
+              ? "Multiple passages match this highlight. Glint cannot safely choose one."
+              : fallbackStatuses.get(msg.id) === "context-changed"
+                ? "The saved text is present, but its surrounding text does not match. Glint cannot safely place this highlight."
+                : "No matching passage was found in the loaded content. The message may be unloaded, or its text or structure may have changed.",
         };
       range.startContainer.parentElement.scrollIntoView({
         behavior: "smooth",

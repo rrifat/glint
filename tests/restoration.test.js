@@ -4,144 +4,404 @@ import { JSDOM } from "jsdom";
 import { build } from "esbuild";
 import { createAnchor } from "../src/anchors.js";
 
-const code = (await build({ entryPoints: ["src/content.js"], bundle: true,
-  write: false, format: "iife" })).outputFiles[0].text;
+const code = (
+  await build({
+    entryPoints: ["src/content.js"],
+    bundle: true,
+    write: false,
+    format: "iife",
+  })
+).outputFiles[0].text;
 
-async function fixture(markup) {
+async function fixture(
+  markup,
+  url = "https://gemini.google.com/app/regression",
+) {
   const dom = new JSDOM(`<body>${markup}</body>`, {
-    url: "https://gemini.google.com/app/regression", runScripts: "outside-only",
+    url,
+    runScripts: "outside-only",
     pretendToBeVisual: true,
   });
-  const w = dom.window, rows = [], messages = [], observers = [];
+  const w = dom.window,
+    rows = [],
+    messages = [],
+    observers = [];
   let ui, listener;
   const attach = w.Element.prototype.attachShadow;
   w.Element.prototype.attachShadow = function (options) {
-    ui = attach.call(this, options); return ui;
+    ui = attach.call(this, options);
+    return ui;
   };
   const Observer = w.MutationObserver;
   w.MutationObserver = class extends Observer {
-    constructor(callback) { super(callback); observers.push(this); }
+    constructor(callback) {
+      super(callback);
+      observers.push(this);
+    }
   };
   w.CSS = { highlights: new Map() };
-  w.Highlight = class extends Set { constructor(...ranges) { super(ranges); } };
+  w.Highlight = class extends Set {
+    constructor(...ranges) {
+      super(ranges);
+    }
+  };
   w.Range.prototype.getBoundingClientRect = () => ({ left: 10, bottom: 30 });
   w.Range.prototype.getClientRects = () => [];
+  w.Element.prototype.scrollIntoView = function () {
+    this.dataset.scrolled = "true";
+  };
   w.browser = {
     storage: { onChanged: { addListener() {} } },
     runtime: {
-      onMessage: { addListener(fn) { listener = fn; } },
+      onMessage: {
+        addListener(fn) {
+          listener = fn;
+        },
+      },
       sendMessage: async (msg) => {
         messages.push(msg);
-        if (msg.type === "load") return { ok: true, rows: structuredClone(rows) };
+        if (msg.type === "load")
+          return {
+            ok: true,
+            rows: structuredClone(
+              rows.filter(
+                (row) =>
+                  !row.conversation || row.conversation === msg.conversation,
+              ),
+            ),
+          };
         if (msg.type === "saved-colors") return { ok: true, colors: [] };
         if (msg.type === "save") rows.push(structuredClone(msg.annotation));
-        if (msg.type === "delete") rows.splice(rows.findIndex(a => a.id === msg.id), 1);
-        if (msg.type === "update") rows.find(a => a.id === msg.id).color = msg.color;
+        if (msg.type === "delete")
+          rows.splice(
+            rows.findIndex((a) => a.id === msg.id),
+            1,
+          );
+        if (msg.type === "update")
+          rows.find((a) => a.id === msg.id).color = msg.color;
         return { ok: true };
       },
     },
   };
-  const settle = (ms = 20) => new Promise(resolve => setTimeout(resolve, ms));
+  const settle = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));
   function select(root, quote) {
-    const node = root.firstChild, range = w.document.createRange();
+    const node = root.firstChild,
+      range = w.document.createRange();
     const start = node.data.indexOf(quote);
-    range.setStart(node, start); range.setEnd(node, start + quote.length);
-    w.getSelection().removeAllRanges(); w.getSelection().addRange(range);
+    range.setStart(node, start);
+    range.setEnd(node, start + quote.length);
+    w.getSelection().removeAllRanges();
+    w.getSelection().addRange(range);
     root.dispatchEvent(new w.MouseEvent("mouseup", { bubbles: true }));
     return range;
   }
-  w.eval(code); await settle();
-  return { w, rows, messages, ui, select, settle,
+  w.eval(code);
+  await settle();
+  return {
+    w,
+    rows,
+    messages,
+    ui,
+    select,
+    settle,
     reload: () => listener({ type: "navigate" }),
+    scroll: (id) => listener({ type: "scroll", id }),
     painted: (color = "yellow") => [...w.CSS.highlights.get(`ph-${color}`)],
-    close() { observers.forEach(o => o.disconnect()); dom.window.close(); },
+    close() {
+      observers.forEach((o) => o.disconnect());
+      dom.window.close();
+    },
   };
 }
 
 test("Gemini repeated quotes stay in their original messages across writes and replacement", async () => {
-  const f = await fixture("<model-response>Original repeated passage.</model-response><model-response>Another repeated passage.</model-response>");
+  const f = await fixture(
+    "<model-response>Original repeated passage.</model-response><model-response>Another repeated passage.</model-response>",
+  );
   try {
     const [first, second] = f.w.document.querySelectorAll("model-response");
-    f.select(first, "repeated passage"); f.ui.querySelector('[data-color="yellow"]').click();
+    f.select(first, "repeated passage");
+    f.ui.querySelector('[data-color="yellow"]').click();
     await f.settle();
     assert.equal(f.painted()[0].startContainer.parentElement, first);
-    f.select(second, "Another"); f.ui.querySelector('[data-color="blue"]').click();
+    f.select(second, "Another");
+    f.ui.querySelector('[data-color="blue"]').click();
     await f.settle();
     assert.equal(f.rows.length, 2);
     assert.equal(f.painted()[0].startContainer.parentElement, first);
-    f.select(second, "Another"); f.ui.querySelector(".remove").click();
+    f.select(second, "Another");
+    f.ui.querySelector(".remove").click();
     await f.settle();
     assert.equal(f.rows.length, 1);
     first.textContent = "Original repeated passage.";
     await f.settle(190);
     assert.equal(f.painted()[0].startContainer.parentElement, first);
-    first.remove(); await f.settle(190);
+    first.remove();
+    await f.settle(190);
     assert.equal(f.painted().length, 0, "must not move to the remaining quote");
-    f.w.document.body.prepend(first); await f.settle(190);
+    f.w.document.body.prepend(first);
+    await f.settle(190);
     assert.equal(f.painted()[0].startContainer.parentElement, first);
-  } finally { f.close(); }
+  } finally {
+    f.close();
+  }
 });
 
 test("identical ID-less messages stay unresolved regardless of mutation order", async () => {
-  const f = await fixture("<model-response>Identical passage.</model-response><model-response>Identical passage.</model-response>");
+  const f = await fixture(
+    "<model-response>Identical passage.</model-response><model-response>Identical passage.</model-response>",
+  );
   try {
     const first = f.w.document.querySelector("model-response");
-    f.select(first, "Identical passage"); f.ui.querySelector('[data-color="yellow"]').click();
+    f.select(first, "Identical passage");
+    f.ui.querySelector('[data-color="yellow"]').click();
     await f.settle();
     assert.equal(f.rows.length, 1);
     assert.equal(f.painted().length, 0);
     assert.match(f.ui.querySelector(".status").textContent, /ambiguous/);
-    first.textContent = "Identical passage."; await f.settle(190);
+    first.textContent = "Identical passage.";
+    await f.settle(190);
     assert.equal(f.painted().length, 0);
-    await f.reload(); assert.equal(f.painted().length, 0);
-  } finally { f.close(); }
+    await f.reload();
+    assert.equal(f.painted().length, 0);
+  } finally {
+    f.close();
+  }
 });
 
 test("a replaced selection cannot silently save or recolour a different passage", async () => {
-  const f = await fixture("<model-response>First passage and second passage.</model-response>");
+  const f = await fixture(
+    "<model-response>First passage and second passage.</model-response>",
+  );
   try {
     const root = f.w.document.querySelector("model-response");
     f.select(root, "First passage");
     root.textContent = "Replacement passage.";
-    f.ui.querySelector('[data-color="yellow"]').click(); await f.settle();
+    f.ui.querySelector('[data-color="yellow"]').click();
+    await f.settle();
     assert.equal(f.rows.length, 0);
-    assert.match(f.ui.querySelector(".status").textContent, /selection changed/i);
-    f.select(root, "Replacement"); f.ui.querySelector('[data-color="yellow"]').click();
-    await f.settle(); assert.equal(f.rows.length, 1);
-    f.select(root, "Replacement"); root.textContent = "Changed passage.";
-    f.ui.querySelector('[data-color="blue"]').click(); await f.settle();
+    assert.match(
+      f.ui.querySelector(".status").textContent,
+      /selection changed/i,
+    );
+    f.select(root, "Replacement");
+    f.ui.querySelector('[data-color="yellow"]').click();
+    await f.settle();
+    assert.equal(f.rows.length, 1);
+    f.select(root, "Replacement");
+    root.textContent = "Changed passage.";
+    f.ui.querySelector('[data-color="blue"]').click();
+    await f.settle();
     assert.equal(f.rows[0].color, "yellow");
     assert.match(f.ui.querySelector(".status").textContent, /passage changed/i);
-    await f.settle(190); assert.equal(f.painted().length, 0);
-  } finally { f.close(); }
+    await f.settle(190);
+    assert.equal(f.painted().length, 0);
+  } finally {
+    f.close();
+  }
 });
 
 test("restoration runs while Gemini continues streaming", async () => {
-  const f = await fixture("<model-response>Saved passage.</model-response><model-response>Streaming</model-response>");
+  const f = await fixture(
+    "<model-response>Saved passage.</model-response><model-response>Streaming</model-response>",
+  );
   let interval;
   try {
     const [first, stream] = f.w.document.querySelectorAll("model-response");
     const range = f.select(first, "Saved passage");
-    f.rows.push({ id: "legacy", messageId: null, scope: "message", color: "yellow",
-      anchor: createAnchor(first, range) });
+    f.rows.push({
+      id: "legacy",
+      messageId: null,
+      scope: "message",
+      color: "yellow",
+      anchor: createAnchor(first, range),
+    });
     await f.reload();
     first.textContent = "Saved passage.";
     interval = setInterval(() => stream.firstChild.appendData("."), 30);
     await f.settle(240);
     assert.equal(f.painted()[0].toString(), "Saved passage");
     assert.equal(f.painted()[0].startContainer, first.firstChild);
-  } finally { clearInterval(interval); f.close(); }
+  } finally {
+    clearInterval(interval);
+    f.close();
+  }
 });
 
 test("range validation retains anchors crossing excluded script text", async () => {
-  const f = await fixture("<model-response>Start<script>excluded</script>end</model-response>");
+  const f = await fixture(
+    "<model-response>Start<script>excluded</script>end</model-response>",
+  );
   try {
     const root = f.w.document.querySelector("model-response");
-    const range = f.w.document.createRange(); range.selectNodeContents(root);
-    f.rows.push({ id: "excluded", messageId: null, scope: "message", color: "yellow",
-      anchor: createAnchor(root, range) });
+    const range = f.w.document.createRange();
+    range.selectNodeContents(root);
+    f.rows.push({
+      id: "excluded",
+      messageId: null,
+      scope: "message",
+      color: "yellow",
+      anchor: createAnchor(root, range),
+    });
     await f.reload();
     assert.equal(f.rows[0].anchor.exact, "Startend");
     assert.equal(f.painted().length, 1);
-  } finally { f.close(); }
+  } finally {
+    f.close();
+  }
+});
+
+test("saved message highlights survive lost selectors and paragraph whitespace changes without rewriting anchors", async () => {
+  const f = await fixture(
+    '<section data-message-id="original">Before:\n\n“Saved passage”\n\nAfter.</section>',
+    "https://chatgpt.com/c/regression",
+  );
+  try {
+    const original = f.w.document.querySelector("section");
+    f.select(original, "Saved passage");
+    f.ui.querySelector('[data-color="teal"]').click();
+    await f.settle();
+    const saved = structuredClone(f.rows[0]);
+    original.outerHTML =
+      "<article>Before:“<strong>Saved passage</strong>”After.</article>";
+    await f.settle(190);
+    assert.equal(f.painted("teal")[0].toString(), saved.anchor.exact);
+    assert.deepEqual(
+      f.rows[0],
+      saved,
+      "restoration must not persist replacement anchors",
+    );
+    assert.equal((await f.scroll(saved.id)).ok, true);
+    assert.equal(f.w.document.querySelector("strong").dataset.scrolled, "true");
+    f.select(f.w.document.querySelector("strong"), "Saved passage");
+    f.ui.querySelector('[data-color="blue"]').click();
+    await f.settle();
+    assert.equal(
+      f.rows.length,
+      1,
+      "editing the fallback must not create a duplicate",
+    );
+    assert.equal(f.rows[0].color, "blue");
+    assert.deepEqual(f.rows[0].anchor, saved.anchor);
+    await f.reload();
+    assert.equal(f.painted("blue")[0].toString(), saved.anchor.exact);
+    f.select(f.w.document.querySelector("strong"), "Saved passage");
+    f.ui.querySelector(".remove").click();
+    await f.settle();
+    assert.equal(f.rows.length, 0);
+    assert.equal(f.painted("blue").length, 0);
+  } finally {
+    f.close();
+  }
+});
+
+test("fallback rechecks uniqueness after duplicate loading, removal and changed context", async () => {
+  const f = await fixture(
+    '<div data-message-id="original">Before: Saved passage. After.</div>',
+    "https://chatgpt.com/c/regression",
+  );
+  try {
+    const root = f.w.document.querySelector("[data-message-id]");
+    f.select(root, "Saved passage");
+    f.ui.querySelector('[data-color="yellow"]').click();
+    await f.settle();
+    root.setAttribute("data-message-id", "replacement");
+    await f.settle(190);
+    assert.equal(f.painted().length, 1);
+    const duplicate = root.cloneNode(true);
+    duplicate.removeAttribute("data-message-id");
+    duplicate.textContent = "Before:\nSaved passage.\nAfter.";
+    f.w.document.body.append(duplicate);
+    await f.settle(190);
+    assert.equal(
+      f.painted().length,
+      0,
+      "offset proximity and exact whitespace cannot break a context tie",
+    );
+    assert.match((await f.scroll(f.rows[0].id)).reason, /Multiple passages/);
+    duplicate.remove();
+    await f.settle(190);
+    assert.equal(f.painted().length, 1);
+    root.textContent = "Different: Saved passage. After.";
+    await f.settle(190);
+    assert.equal(f.painted().length, 0);
+    assert.match((await f.scroll(f.rows[0].id)).reason, /surrounding text/);
+    root.textContent = "Before: Saved  passage. After.";
+    await f.settle(190);
+    assert.equal(
+      f.painted().length,
+      0,
+      "quote whitespace must still match exactly",
+    );
+    assert.match((await f.scroll(f.rows[0].id)).reason, /No matching passage/);
+    root.textContent = "Before: Saved passage. After.";
+    await f.settle(190);
+    assert.equal(f.painted().length, 1);
+  } finally {
+    f.close();
+  }
+});
+
+test("a returning original message takes precedence over a fallback and never borrows another message's text", async () => {
+  const f = await fixture(
+    '<div data-message-id="original">Before: Saved passage. After.</div>',
+    "https://chatgpt.com/c/regression",
+  );
+  try {
+    const original = f.w.document.querySelector("[data-message-id]");
+    f.select(original, "Saved passage");
+    f.ui.querySelector('[data-color="yellow"]').click();
+    await f.settle();
+    const replacement = original.cloneNode(true);
+    replacement.setAttribute("data-message-id", "replacement");
+    original.replaceWith(replacement);
+    await f.settle(190);
+    assert.equal(f.painted()[0].startContainer.parentElement, replacement);
+    original.textContent = "The original message has changed.";
+    f.w.document.body.append(original);
+    await f.settle(190);
+    assert.equal(
+      f.painted().length,
+      0,
+      "an available original ID must constrain the match",
+    );
+    await f.reload();
+    assert.equal(f.painted().length, 0);
+    original.textContent = "Before: Saved passage. After.";
+    await f.settle(190);
+    assert.equal(f.painted()[0].startContainer.parentElement, original);
+    original.remove();
+    await f.settle(190);
+    assert.equal(f.painted()[0].startContainer.parentElement, replacement);
+  } finally {
+    f.close();
+  }
+});
+
+test("ID-less highlights survive provider selector loss and clear across conversation navigation", async () => {
+  const f = await fixture(
+    "<model-response>Before: Saved passage. After.</model-response>",
+  );
+  try {
+    const original = f.w.document.querySelector("model-response");
+    f.select(original, "Saved passage");
+    f.ui.querySelector('[data-color="yellow"]').click();
+    await f.settle();
+    original.outerHTML =
+      "<article>Before: <b>Saved passage</b>. After.</article>";
+    await f.settle(190);
+    assert.equal(f.painted()[0].toString(), "Saved passage");
+    f.w.history.pushState({}, "", "/app/another-conversation");
+    await f.reload();
+    assert.equal(
+      f.painted().length,
+      0,
+      "a matching quote in another conversation is insufficient",
+    );
+    f.w.history.pushState({}, "", "/app/regression");
+    await f.reload();
+    assert.equal(f.painted()[0].toString(), "Saved passage");
+  } finally {
+    f.close();
+  }
 });
