@@ -46,6 +46,8 @@ Export/import is manual transfer, not ongoing synchronization. Browser-managed `
 
 ## Highlight controls
 
+The floating toolbox uses compact spacing, clear selected-colour indicators, and light/dark styling that follows the browser colour-scheme preference.
+
 Drag the floating toolbox by its **⠿ Move** handle to uncover website controls. You can also Tab to the handle and use arrow keys (Shift moves farther). The toolbox stays within the window and keeps its position while you choose colours; after dismissal, the next toolbox opens beside the selection. This works across supported websites. Reload the extension and existing pages after updating.
 
 Choose from eight colours: yellow, orange, pink, purple, blue, teal, green and peach. **Custom colour…** opens a native picker and a six-digit hex field; choose **Apply & save** to apply and remember it. Saved custom colours appear in the page palette and sidebar colour menu across conversations in this browser profile, even after their highlights are deleted. Previously used custom colours are collected once from existing highlights when this feature is first used. Saved palettes are local and are not included in JSON transfers.
