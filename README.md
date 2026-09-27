@@ -46,6 +46,8 @@ Export/import is manual transfer, not ongoing synchronization. Browser-managed `
 
 ## Highlight controls
 
+Drag the floating toolbox by its **⠿ Move** handle to uncover website controls. You can also Tab to the handle and use arrow keys (Shift moves farther). The toolbox stays within the window and keeps its position while you choose colours; after dismissal, the next toolbox opens beside the selection. This works across supported websites. Reload the extension and existing pages after updating.
+
 Choose from eight colours: yellow, orange, pink, purple, blue, teal, green and peach. **Custom colour…** opens a native picker and a six-digit hex field; choose **Apply & save** to apply and remember it. Saved custom colours appear in the page palette and sidebar colour menu across conversations in this browser profile, even after their highlights are deleted. Previously used custom colours are collected once from existing highlights when this feature is first used. Saved palettes are local and are not included in JSON transfers.
 
 Ordinary text uses solid highlight backgrounds so light and dark page backgrounds do not dilute the selected colour. Highlighted text uses contrasting black or white lettering based on the chosen colour; typography remains unchanged. Recognised PDF.js/React-PDF text layers retain transparent lettering and 40% background opacity to preserve underlying canvas artwork. Active canvas-backed layers also retain multiply blending for dark PDF lettering. Actual ChatGPT PDF preview and dark/recoloured PDF acceptance remain pending.

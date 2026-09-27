@@ -40,9 +40,9 @@ const host = document.createElement("div");
 host.dataset.phUi = "";
 const shadow = host.attachShadow({ mode: "closed" });
 shadow.innerHTML = `<style>
-:host{all:initial}.palette{position:fixed;z-index:2147483647;width:288px;max-width:calc(100vw - 16px);padding:12px;background:#fff;color:#252b36;border:1px solid #dce0e8;border-radius:14px;box-shadow:0 6px 28px #0003;font:13px/1.4 system-ui;box-sizing:border-box}
-.caption{font-size:11px;font-weight:650;color:#646c7a;margin-bottom:9px}.swatches{display:flex;gap:5px;flex-wrap:wrap}button,input{font:inherit;box-sizing:border-box}button{cursor:pointer}.swatch{width:28px;height:28px;border:1px solid #0002;border-radius:50%;background:var(--swatch);display:grid;place-items:center;padding:0;color:var(--ink)}.swatch[aria-pressed=true]::after{content:'✓';font-weight:bold;font-size:17px}.swatch:hover{transform:scale(1.08)}button:focus-visible,input:focus-visible{outline:2px solid #5269b2;outline-offset:3px}.custom-toggle{margin-top:10px;border:1px solid #dce0e8;border-radius:7px;background:#f7f8fb;padding:6px 10px;color:inherit;width:100%;text-align:left}.custom{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:10px}.custom input[type=color]{width:32px;height:30px;padding:2px;border:1px solid #c7ced9;border-radius:5px}.custom input[type=text]{width:96px;min-width:0;padding:5px;border:1px solid #c7ced9;border-radius:5px}.apply{background:#344968;color:white;border:0;border-radius:5px;padding:6px 10px}.remove{display:flex;align-items:center;justify-content:center;gap:7px;width:100%;margin-top:11px;padding:9px 4px 0;border:0;border-top:1px solid #e7e9ee;background:none;color:#a03339;font-size:12px}.remove svg{width:15px;height:15px;flex:none;display:block}.status{position:fixed;bottom:20px;left:20px;background:#20252d;color:white;padding:12px;border-radius:8px;font:14px system-ui;z-index:2147483647}[hidden]{display:none!important}
-</style><div class="palette" role="group" aria-label="Highlight controls" hidden><div class="caption">Highlight colour</div><div class="swatches" role="group" aria-label="Preset colours"></div><button class="custom-toggle" aria-expanded="false">Custom colour…</button><div class="custom" hidden><input type="color" value="#ffe082" aria-label="Custom colour picker"><input type="text" value="#ffe082" aria-label="Custom colour hex code" spellcheck="false" maxlength="7"><button class="apply">Apply</button></div></div><div class="status" role="status" hidden></div>`;
+:host{all:initial}.palette{position:fixed;z-index:2147483647;width:288px;max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);overflow:auto;padding:12px;background:#fff;color:#252b36;border:1px solid #dce0e8;border-radius:14px;box-shadow:0 6px 28px #0003;font:13px/1.4 system-ui;box-sizing:border-box}
+.palette-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:9px}.palette-header .caption{margin:0}.drag-handle{touch-action:none;user-select:none;cursor:grab;background:#f7f8fb;border:1px solid #dce0e8;border-radius:5px;color:#646c7a;padding:3px 8px;font-size:12px}.drag-handle[data-dragging]{cursor:grabbing}.caption{font-size:11px;font-weight:650;color:#646c7a;margin-bottom:9px}.swatches{display:flex;gap:5px;flex-wrap:wrap}button,input{font:inherit;box-sizing:border-box}button{cursor:pointer}.swatch{width:28px;height:28px;border:1px solid #0002;border-radius:50%;background:var(--swatch);display:grid;place-items:center;padding:0;color:var(--ink)}.swatch[aria-pressed=true]::after{content:'✓';font-weight:bold;font-size:17px}.swatch:hover{transform:scale(1.08)}button:focus-visible,input:focus-visible{outline:2px solid #5269b2;outline-offset:3px}.custom-toggle{margin-top:10px;border:1px solid #dce0e8;border-radius:7px;background:#f7f8fb;padding:6px 10px;color:inherit;width:100%;text-align:left}.custom{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:10px}.custom input[type=color]{width:32px;height:30px;padding:2px;border:1px solid #c7ced9;border-radius:5px}.custom input[type=text]{width:96px;min-width:0;padding:5px;border:1px solid #c7ced9;border-radius:5px}.apply{background:#344968;color:white;border:0;border-radius:5px;padding:6px 10px}.remove{display:flex;align-items:center;justify-content:center;gap:7px;width:100%;margin-top:11px;padding:9px 4px 0;border:0;border-top:1px solid #e7e9ee;background:none;color:#a03339;font-size:12px}.remove svg{width:15px;height:15px;flex:none;display:block}.status{position:fixed;bottom:20px;left:20px;background:#20252d;color:white;padding:12px;border-radius:8px;font:14px system-ui;z-index:2147483647}[hidden]{display:none!important}
+</style><div class="palette" role="group" aria-label="Highlight controls" hidden><div class="palette-header"><div class="caption">Highlight colour</div><button type="button" class="drag-handle" aria-label="Move highlight toolbox" title="Drag to move, or focus and use arrow keys">⠿ Move</button></div><div class="swatches" role="group" aria-label="Preset colours"></div><button class="custom-toggle" aria-expanded="false">Custom colour…</button><div class="custom" hidden><input type="color" value="#ffe082" aria-label="Custom colour picker"><input type="text" value="#ffe082" aria-label="Custom colour hex code" spellcheck="false" maxlength="7"><button class="apply">Apply</button></div></div><div class="status" role="status" hidden></div>`;
 document.documentElement.append(host);
 const palette = shadow.querySelector(".palette");
 const status = shadow.querySelector(".status");
@@ -137,13 +137,68 @@ async function refreshSavedColors() {
 custom.querySelector(".apply").textContent = "Apply & save";
 let paletteRect;
 let paletteConversation;
+const dragHandle = shadow.querySelector(".drag-handle");
+let manualPosition = null;
+let drag = null;
 function positionPalette() {
-  if (!paletteRect) return;
+  if (!paletteRect || palette.hidden) return;
   const bounds = palette.getBoundingClientRect();
-  palette.style.left = `${Math.max(8, Math.min(innerWidth - bounds.width - 8, paletteRect.left))}px`;
-  const below = paletteRect.bottom + 8;
-  palette.style.top = `${Math.max(8, Math.min(innerHeight - bounds.height - 8, below))}px`;
+  const desired = manualPosition || { left: paletteRect.left, top: paletteRect.bottom + 8 };
+  const left = Math.max(8, Math.min(innerWidth - bounds.width - 8, desired.left));
+  const top = Math.max(8, Math.min(innerHeight - bounds.height - 8, desired.top));
+  palette.style.left = `${left}px`;
+  palette.style.top = `${top}px`;
+  if (manualPosition) manualPosition = { left, top };
 }
+function stopDragging() {
+  const pointerId = drag?.pointerId;
+  drag = null;
+  delete dragHandle.dataset.dragging;
+  if (pointerId !== undefined && dragHandle.hasPointerCapture(pointerId))
+    dragHandle.releasePointerCapture(pointerId);
+}
+dragHandle.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0 || !event.isPrimary || palette.hidden) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const bounds = palette.getBoundingClientRect();
+  dragHandle.setPointerCapture(event.pointerId);
+  drag = { pointerId: event.pointerId, x: event.clientX, y: event.clientY,
+    left: bounds.left, top: bounds.top };
+  dragHandle.dataset.dragging = "";
+});
+dragHandle.addEventListener("pointermove", (event) => {
+  if (!drag || drag.pointerId !== event.pointerId) return;
+  event.preventDefault();
+  event.stopPropagation();
+  manualPosition = { left: drag.left + event.clientX - drag.x,
+    top: drag.top + event.clientY - drag.y };
+  positionPalette();
+});
+for (const type of ["pointerup", "pointercancel", "lostpointercapture"])
+  dragHandle.addEventListener(type, (event) => {
+    if (drag?.pointerId === event.pointerId) stopDragging();
+    event.stopPropagation();
+  });
+// Keep page selection handlers from treating a drag as a fresh text selection.
+for (const type of ["mousedown", "mouseup", "click"])
+  dragHandle.addEventListener(type, (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+  });
+dragHandle.addEventListener("keydown", (event) => {
+  const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0],
+    ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+  if (!direction) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const bounds = palette.getBoundingClientRect();
+  const step = event.shiftKey ? 40 : 10;
+  manualPosition = { left: bounds.left + direction[0] * step,
+    top: bounds.top + direction[1] * step };
+  positionPalette();
+});
+addEventListener("resize", positionPalette);
 customToggle.addEventListener("click", () => {
   custom.hidden = !custom.hidden;
   customToggle.setAttribute("aria-expanded", String(!custom.hidden));
@@ -389,6 +444,8 @@ document.addEventListener("mouseup", (event) => {
     showPalette({ left: event.clientX, bottom: event.clientY });
 });
 function dismissPalette() {
+  stopDragging();
+  manualPosition = null;
   palette.hidden = true;
   selected = null;
   selectedText = null;
@@ -401,7 +458,9 @@ document.addEventListener("keyup", (event) => {
   if (event.key === "Escape") dismissPalette();
   else if (!event.composedPath().includes(host) && event.shiftKey) capture();
 });
-document.addEventListener("scroll", dismissPalette, true);
+document.addEventListener("scroll", (event) => {
+  if (!event.composedPath().includes(host)) dismissPalette();
+}, true);
 addEventListener("blur", () => {
   if (custom.hidden && document.activeElement !== host) dismissPalette();
 });
@@ -848,7 +907,7 @@ onMessage((msg) => {
 addEventListener("popstate", () => void reload());
 void reload().catch((error) => notify(error.message));
 
-addEventListener("pagehide", () => updatePdfLayers([]));
+addEventListener("pagehide", () => { dismissPalette(); updatePdfLayers([]); });
 addEventListener("pageshow", (event) => {
   if (event.persisted) register();
 });

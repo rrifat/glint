@@ -175,7 +175,36 @@ try {
     source,
     `(() => { const range = document.createRange(); range.selectNodeContents(document.querySelector('p')); getSelection().removeAllRanges(); getSelection().addRange(range); })()`,
   );
-  await toPage({ type: "highlight" });
+  // Drag the real installed toolbox through its closed shadow root using CDP.
+  await evaluate(source, `document.querySelector('p').dispatchEvent(new MouseEvent('mouseup', {bubbles:true}))`);
+  await command("DOM.enable", {}, source);
+  const { nodes: paletteNodes } = await command("DOM.getFlattenedDocument", {depth:-1, pierce:true}, source);
+  const handleNode = paletteNodes.find(n => n.attributes?.includes("drag-handle"));
+  assert.ok(handleNode, "Toolbox has a move handle");
+  const { object: handleObject } = await command("DOM.resolveNode", {nodeId:handleNode.nodeId}, source);
+  async function toolbox(fn) {
+    const result = await command("Runtime.callFunctionOn", {
+      objectId:handleObject.objectId, functionDeclaration:fn, returnByValue:true,
+    }, source);
+    if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
+    return result.result.value;
+  }
+  const beforeDrag = await toolbox(`function(){const r=this.getBoundingClientRect();const p=this.closest('.palette').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,left:p.left,top:p.top}}`);
+  await command("Input.dispatchMouseEvent", {type:"mousePressed",x:beforeDrag.x,y:beforeDrag.y,button:"left",clickCount:1}, source);
+  await command("Input.dispatchMouseEvent", {type:"mouseMoved",x:beforeDrag.x+180,y:beforeDrag.y+130,button:"left",buttons:1}, source);
+  await command("Input.dispatchMouseEvent", {type:"mouseReleased",x:beforeDrag.x+180,y:beforeDrag.y+130,button:"left",clickCount:1}, source);
+  const moved = await toolbox(`function(){const p=this.closest('.palette');return {left:parseFloat(p.style.left),top:parseFloat(p.style.top),hidden:p.hidden,dragging:this.hasAttribute('data-dragging')}}`);
+  assert.equal(moved.left, beforeDrag.left+180);
+  assert.equal(moved.top, beforeDrag.top+130);
+  assert.equal(moved.hidden, false);
+  assert.equal(moved.dragging, false);
+  assert.equal(await evaluate(source, 'getSelection().toString()'), "Hello world. A saved passage.");
+  await toolbox(`function(){this.focus();this.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));}`);
+  assert.equal(await toolbox(`function(){return parseFloat(this.closest('.palette').style.left)}`), moved.left+10);
+  await toolbox(`function(){this.getRootNode().querySelector('.custom-toggle').click()}`);
+  assert.equal(await toolbox(`function(){return parseFloat(this.closest('.palette').style.left)}`), moved.left+10);
+  await toolbox(`function(){this.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',shiftKey:true,bubbles:true}));this.getRootNode().querySelector('[data-color="yellow"]').click()}`);
+
   const backup = await until(async () => {
     const result = await send({ type: "export" });
     return result.backup?.annotations.length ? result.backup : false;
