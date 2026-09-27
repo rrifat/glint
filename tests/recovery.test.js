@@ -349,3 +349,220 @@ test("sidebar recovery requires preview and explicit confirmation, renders sourc
     h.close();
   }
 });
+
+const documentConversation = "chatgpt:conversation:documents";
+const documentKey = "chatgpt-file:documents:source-message:2:notes.md";
+async function legacyDocumentHarness() {
+  const h = await harness("https://chatgpt.com/c/documents");
+  h.page.window.document.body.innerHTML = `<div data-user-message-bubble>Before Unique passage After</div><div role="tabpanel" data-tab-id="${documentKey}"><p>Before Unique passage After</p></div>`;
+  h.data[`annotations:${documentConversation}`] = [
+    sourceRow("legacy", "Unique passage", {
+      conversation: documentConversation,
+      provider: "chatgpt",
+      url: h.page.window.location.href,
+      messageId: null,
+      scope: "page",
+    }),
+  ];
+  await h.content({ type: "navigate" });
+  return {
+    h,
+    target: {
+      tabId: 1,
+      url: h.page.window.location.href,
+      conversation: documentConversation,
+    },
+    base: { id: "legacy", destination: "document" },
+  };
+}
+
+test("legacy source linking previews without writes, requires confirmation, preserves notes and never falls back into a message", async () => {
+  const { h, target, base } = await legacyDocumentHarness();
+  try {
+    const key = `annotations:${documentConversation}`;
+    const original = structuredClone(h.data[key][0]);
+    assert.equal(
+      h.page.window.CSS.highlights.get("ph-custom-123456")?.size || 0,
+      0,
+    );
+    const writes = h.writes;
+    const p = await h.send({ ...base, target, type: "source-link-preview" });
+    assert.equal(h.writes, writes);
+    assert.equal(p.name, "notes.md");
+    const result = await h.send({
+      ...base,
+      target,
+      type: "source-link-confirm",
+      stamp: p.stamp,
+    });
+    assert.notEqual(result.id, original.id);
+    assert.equal(h.data[key].length, 1);
+    const linked = h.data[key][0];
+    assert.equal(linked.scope, "document");
+    assert.equal(linked.source.key, documentKey);
+    assert.equal(linked.note, original.note);
+    assert.equal(linked.color, original.color);
+    assert.equal(linked.anchor.prefix, "Before ");
+    assert.equal(linked.anchor.suffix, " After");
+    await h.content({ type: "navigate" });
+    assert.equal(h.page.window.CSS.highlights.get("ph-custom-123456").size, 1);
+    h.page.window.document.querySelector('[role="tabpanel"]').remove();
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(
+      h.page.window.CSS.highlights.get("ph-custom-123456")?.size || 0,
+      0,
+    );
+    assert.equal((await h.context()).sourceStatuses[result.id], "closed");
+    await assert.rejects(
+      h.send({ ...base, target, type: "source-link-confirm", stamp: p.stamp }),
+      /already linked/,
+    );
+  } finally {
+    h.close();
+  }
+});
+
+test("source linking rejects foreign callers, changed file identity, changed saved note, duplicate quotes and failed writes", async () => {
+  const { h, target, base } = await legacyDocumentHarness();
+  try {
+    const request = { ...base, target, type: "source-link-preview" };
+    await assert.rejects(
+      h.send(request, { url: target.url }),
+      /popup or sidebar/,
+    );
+    let p = await h.send(request);
+    const panel = h.page.window.document.querySelector('[role="tabpanel"]');
+    panel.dataset.tabId = documentKey.replace(
+      "source-message",
+      "another-message",
+    );
+    await assert.rejects(
+      h.send({ ...request, type: "source-link-confirm", stamp: p.stamp }),
+      /changed/,
+    );
+    panel.dataset.tabId = documentKey;
+    p = await h.send(request);
+    h.data[`annotations:${documentConversation}`][0].note = "New saved note";
+    await assert.rejects(
+      h.send({ ...request, type: "source-link-confirm", stamp: p.stamp }),
+      /changed/,
+    );
+    panel.append(panel.firstChild.cloneNode(true));
+    await assert.rejects(h.send(request), /more than once/);
+    panel.lastChild.remove();
+    p = await h.send(request);
+    const before = structuredClone(h.data);
+    h.fail();
+    await assert.rejects(
+      h.send({ ...request, type: "source-link-confirm", stamp: p.stamp }),
+      /Disk full/,
+    );
+    assert.deepEqual(h.data, before);
+  } finally {
+    h.close();
+  }
+});
+
+test("explicit conversation linking excludes open files and recovery deliberately drops original file identity", async () => {
+  const { h, target, base } = await legacyDocumentHarness();
+  try {
+    const request = {
+      ...base,
+      destination: "conversation",
+      target,
+      type: "source-link-preview",
+    };
+    const p = await h.send(request);
+    assert.equal(p.name, "Conversation messages");
+    const result = await h.send({
+      ...request,
+      type: "source-link-confirm",
+      stamp: p.stamp,
+    });
+    const row = h.data[`annotations:${documentConversation}`][0];
+    assert.equal(row.scope, "conversation");
+    assert.equal(row.source, undefined);
+    await h.content({ type: "navigate" });
+    const range = [...h.page.window.CSS.highlights.get("ph-custom-123456")][0];
+    assert.ok(
+      range.startContainer.parentElement.closest("[data-user-message-bubble]"),
+    );
+    h.page.window.document.querySelector("[data-user-message-bubble]").remove();
+    assert.equal(
+      (await h.content({ type: "scroll", id: result.id })).ok,
+      false,
+    );
+    const documentRow = {
+      ...row,
+      scope: "document",
+      source: { kind: "chatgpt-file", key: documentKey, name: "notes.md" },
+    };
+    const copied = recoveryCopies([documentRow], [], {
+      conversation: "web:https://example.com/",
+      provider: "web",
+      url: "https://example.com/",
+      title: "Destination",
+    }).rows[0];
+    assert.equal(copied.scope, "page");
+    assert.equal(copied.source, undefined);
+  } finally {
+    h.close();
+  }
+});
+
+test("source-choice UI preserves drafts, allows cancellation and only writes after confirmation", async () => {
+  const { h } = await legacyDocumentHarness();
+  const ui = new JSDOM('<div id="app"></div>', {
+    url: "https://extension.local/sidebar.html",
+    runScripts: "outside-only",
+  });
+  try {
+    ui.window.browser = {
+      tabs: h.tabs,
+      storage: h.storage,
+      runtime: { sendMessage: h.send },
+    };
+    ui.window.eval(sidebarCode);
+    await settle();
+    ui.window.document.querySelector(".highlight-card .editor").open = true;
+    await settle();
+    const choices = ui.window.document.querySelector(".source-choice");
+    const button = (text) =>
+      [...choices.querySelectorAll("button")].find(
+        (b) => b.textContent === text,
+      );
+    const note = ui.window.document.querySelector(".highlight-card textarea");
+    note.value = "Unsaved note";
+    note.dispatchEvent(new ui.window.Event("input"));
+    const writes = h.writes;
+    button("Link to open document").click();
+    await settle();
+    assert.match(choices.textContent, /Save your note/);
+    assert.equal(h.writes, writes);
+    ui.window.document.querySelector(".save-note").click();
+    await settle();
+    button("Link to open document").click();
+    await settle();
+    assert.equal(button("Confirm source").hidden, false);
+    button("Cancel").click();
+    assert.equal(
+      h.data[`annotations:${documentConversation}`][0].scope,
+      "page",
+    );
+    button("Link to open document").click();
+    await settle();
+    button("Confirm source").click();
+    await settle();
+    assert.equal(
+      h.data[`annotations:${documentConversation}`][0].scope,
+      "document",
+    );
+    assert.equal(
+      h.data[`annotations:${documentConversation}`][0].note,
+      "Unsaved note",
+    );
+  } finally {
+    ui.window.close();
+    h.close();
+  }
+});

@@ -46,6 +46,7 @@ child.stderr.on("data", (chunk) => {
   errors = (errors + chunk).slice(-5000);
 });
 const pending = new Map();
+let fileFixture = "";
 child.stdio[4].on("data", (chunk) => {
   buffer += chunk.toString();
   let end;
@@ -53,6 +54,22 @@ child.stdio[4].on("data", (chunk) => {
     const message = JSON.parse(buffer.slice(0, end));
     buffer = buffer.slice(end + 1);
     const request = pending.get(message.id);
+    if (message.method === "Fetch.requestPaused") {
+      void command(
+        "Fetch.fulfillRequest",
+        {
+          requestId: message.params.requestId,
+          responseCode: 200,
+          responseHeaders: [
+            { name: "Content-Type", value: "text/html; charset=utf-8" },
+          ],
+          body: Buffer.from(fileFixture).toString("base64"),
+        },
+        message.sessionId,
+      ).catch((error) => {
+        errors += error.message;
+      });
+    }
     if (request) {
       pending.delete(message.id);
       message.error
@@ -517,6 +534,200 @@ try {
   assert.equal((await toPage({ type: "scroll", id: fallback.id })).ok, false);
   console.log(
     "PASS: missing message ID, whitespace-tolerant context, reload, duplicate rejection, preserved anchors and deletion.",
+  );
+  // Provider-shaped fixture fulfilled locally: no signed-in account or network
+  // response is used, while the real installed content script selects ChatGPT.
+  const fileURL = "https://chatgpt.com/c/glint-source-files";
+  const fileKey = "chatgpt-file:glint-source-files:message-a:2:notes.md";
+  const panelHTML = `<aside data-app-shell-focus-area="right-panel"><div role="tabpanel" data-tab-id="${fileKey}"><p>Before. A quoted passage. After.</p></div></aside>`;
+  fileFixture = `<!doctype html><title>File source fixture</title><div data-chatgpt-search-message-ids="user-message" data-user-message-bubble><p>Before. A quoted passage. After.</p></div>${panelHTML}`;
+  const filePage = await page("about:blank");
+  await command(
+    "Fetch.enable",
+    { patterns: [{ urlPattern: `${fileURL}*`, requestStage: "Request" }] },
+    filePage,
+  );
+  await command("Page.navigate", { url: fileURL }, filePage);
+  const fileTab = await until(() =>
+    evaluate(
+      transfer,
+      `(async () => (await chrome.tabs.query({})).find(t => t.url === ${JSON.stringify(fileURL)})?.id)()`,
+    ),
+  );
+  const fileMessage = (msg) =>
+    evaluate(
+      transfer,
+      `chrome.tabs.sendMessage(${fileTab}, ${JSON.stringify(msg)})`,
+    );
+  await until(async () => {
+    try {
+      return (await fileMessage({ type: "context" })).supported;
+    } catch {
+      return false;
+    }
+  });
+  await evaluate(
+    filePage,
+    `(() => { const r = document.createRange(); const n = document.querySelector('[role="tabpanel"] p').firstChild; r.setStart(n, 8); r.setEnd(n, 24); getSelection().removeAllRanges(); getSelection().addRange(r); })()`,
+  );
+  await fileMessage({ type: "highlight" });
+  const fileRow = await until(async () =>
+    (await send({ type: "export" })).backup.annotations.find(
+      (a) => a.scope === "document",
+    ),
+  );
+  assert.equal(fileRow.source.key, fileKey);
+  assert.equal(fileRow.anchor.exact, "A quoted passage");
+  assert.equal((await send({ type: "export" })).backup.version, 3);
+  const yellowCount = () =>
+    evaluate(filePage, `CSS.highlights.get('ph-yellow')?.size || 0`);
+  await until(async () => (await yellowCount()) === 1);
+  await evaluate(filePage, `document.querySelector('aside').remove()`);
+  await until(async () => (await yellowCount()) === 0);
+  assert.match(
+    (await fileMessage({ type: "scroll", id: fileRow.id })).reason,
+    /original file/,
+  );
+  await evaluate(
+    filePage,
+    `document.body.insertAdjacentHTML('beforeend', ${JSON.stringify(panelHTML.replace("message-a", "message-b"))})`,
+  );
+  assert.equal(
+    (await fileMessage({ type: "scroll", id: fileRow.id })).ok,
+    false,
+  );
+  await command("Page.reload", {}, filePage);
+  await until(async () => {
+    try {
+      return (await fileMessage({ type: "scroll", id: fileRow.id })).ok;
+    } catch {
+      return false;
+    }
+  });
+  assert.equal(
+    await evaluate(
+      filePage,
+      `[...CSS.highlights.get('ph-yellow')][0].startContainer.parentElement.closest('[data-tab-id]').dataset.tabId`,
+    ),
+    fileKey,
+  );
+  // Reuse the nodes for a PDF text layer. A different key cannot inherit the
+  // Markdown highlight, and a new PDF highlight stays bound to the PDF.
+  const pdfKey = fileKey.replace("2:notes.md", "3:notes.pdf");
+  await evaluate(
+    filePage,
+    `(() => { const p = document.querySelector('[role="tabpanel"]'); p.dataset.tabId = ${JSON.stringify(pdfKey)}; p.innerHTML = '<div class="page"><canvas></canvas><div class="textLayer"><span>Before. A quoted passage. After.</span></div></div>'; const r = document.createRange(); const n = p.querySelector('span').firstChild; r.setStart(n, 8); r.setEnd(n, 24); getSelection().removeAllRanges(); getSelection().addRange(r); })()`,
+  );
+  await fileMessage({ type: "highlight" });
+  const pdfRow = await until(async () =>
+    (await send({ type: "export" })).backup.annotations.find(
+      (a) => a.source?.key === pdfKey,
+    ),
+  );
+  assert.equal(
+    (await fileMessage({ type: "scroll", id: fileRow.id })).ok,
+    false,
+  );
+  assert.equal((await fileMessage({ type: "scroll", id: pdfRow.id })).ok, true);
+  assert.equal(
+    await evaluate(
+      filePage,
+      `getComputedStyle(document.querySelector('.textLayer span'), '::highlight(ph-yellow)').color`,
+    ),
+    "rgba(0, 0, 0, 0)",
+  );
+  await evaluate(filePage, `document.querySelector('aside').remove()`);
+  await until(async () => (await yellowCount()) === 0);
+  // Real sidebar preview/confirmation for an old page record.
+  const oldFileRow = {
+    ...fileRow,
+    id: "legacy-file",
+    scope: "page",
+    note: "Keep my note",
+  };
+  delete oldFileRow.source;
+  assert.equal(
+    (
+      await send({
+        type: "save",
+        conversation: oldFileRow.conversation,
+        annotation: oldFileRow,
+      })
+    ).ok,
+    true,
+  );
+  await evaluate(
+    filePage,
+    `document.body.insertAdjacentHTML('beforeend', ${JSON.stringify(panelHTML)})`,
+  );
+  await command("Page.bringToFront", {}, filePage);
+  await until(() =>
+    evaluate(
+      sidebar,
+      `document.querySelector('.page-title')?.textContent === 'File source fixture'`,
+    ),
+  );
+  await until(() =>
+    evaluate(
+      sidebar,
+      `[...document.querySelectorAll('.source-status')].some(c => c.textContent.includes('source not recorded'))`,
+    ),
+  );
+  await evaluate(
+    sidebar,
+    `(() => { const card = [...document.querySelectorAll('.highlight-card')].find(c => c.querySelector('.source-status')?.textContent.includes('source not recorded')); card.querySelector('details').open = true; })()`,
+  );
+  await until(() =>
+    evaluate(sidebar, `!!document.querySelector('.source-choice')`),
+  );
+  await evaluate(
+    sidebar,
+    `[...document.querySelectorAll('.source-choice button')].find(b => b.textContent === 'Link to open document').click()`,
+  );
+  await until(() =>
+    evaluate(
+      sidebar,
+      `!Array.from(document.querySelectorAll('.source-choice button')).find(b => b.textContent === 'Confirm source').hidden`,
+    ),
+  );
+  await evaluate(
+    sidebar,
+    `document.querySelector('.source-choice').scrollIntoView()`,
+  );
+  const sourceScreenshot = await command("Page.captureScreenshot", {}, sidebar);
+  await writeFile(
+    join(work, "source-link.png"),
+    Buffer.from(sourceScreenshot.data, "base64"),
+  );
+  assert.ok(
+    (await send({ type: "export" })).backup.annotations.some(
+      (a) => a.id === "legacy-file",
+    ),
+  );
+  await evaluate(
+    sidebar,
+    `[...document.querySelectorAll('.source-choice button')].find(b => b.textContent === 'Confirm source').click()`,
+  );
+  const linked = await until(async () =>
+    (await send({ type: "export" })).backup.annotations.find(
+      (a) => a.note === "Keep my note" && a.scope === "document",
+    ),
+  );
+  assert.notEqual(linked.id, oldFileRow.id);
+  assert.equal(linked.source.key, fileKey);
+  for (const annotation of [fileRow, pdfRow, linked])
+    assert.equal(
+      (
+        await send({
+          type: "delete",
+          conversation: annotation.conversation,
+          id: annotation.id,
+        })
+      ).ok,
+      true,
+    );
+  console.log(
+    "PASS: installed ChatGPT Markdown/PDF source isolation, close/switch/reload, transparent PDF text, version 3 backup and sidebar legacy source confirmation.",
   );
   console.log(`Isolated test profile and generated exports: ${work}`);
 } finally {

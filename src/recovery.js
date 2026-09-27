@@ -55,12 +55,15 @@ export function recoveryCopies(
       skipped++;
       continue;
     }
+    const { source: _source, ...original } = row;
     rows.push({
-      ...row,
+      ...original,
       id: uuid(),
       conversation: target.conversation,
       provider: target.provider,
-      scope: "page",
+      scope: target.conversation.startsWith("chatgpt:conversation:")
+        ? "conversation"
+        : "page",
       messageId: null,
       url: target.url,
       title: target.title,

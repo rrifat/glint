@@ -1,11 +1,14 @@
 const excluded =
   'script, style, noscript, textarea, input, select, [contenteditable]:not([contenteditable="false"]), [data-ph-ui]';
-export function textIndex(root) {
+export function textIndex(root, excludeSelector = "") {
   const nodes = [];
   let text = "";
   const walker = root.ownerDocument.createTreeWalker(root, 4, {
     acceptNode(node) {
-      return node.parentElement?.closest(excluded) ? 2 : 1;
+      return node.parentElement?.closest(excluded) ||
+        (excludeSelector && node.parentElement?.closest(excludeSelector))
+        ? 2
+        : 1;
     },
   });
   while (walker.nextNode()) {
@@ -15,8 +18,8 @@ export function textIndex(root) {
   }
   return { text, nodes };
 }
-export function createAnchor(root, range) {
-  const index = textIndex(root);
+export function createAnchor(root, range, excludeSelector = "") {
+  const index = textIndex(root, excludeSelector);
   // Intersect each indexed text node, so excluded DOM text never changes offsets.
   let start = null;
   let end = null;
@@ -76,8 +79,8 @@ export function locate(text, anchor) {
     return null;
   return candidates[0];
 }
-export function resolveAnchor(root, anchor) {
-  const index = textIndex(root);
+export function resolveAnchor(root, anchor, excludeSelector = "") {
+  const index = textIndex(root, excludeSelector);
   const match = locate(index.text, anchor);
   return rangeFromMatch(root, index, match);
 }

@@ -1,6 +1,7 @@
 import { isColor } from "./colors.js";
 import { keyFor, LIBRARY_KEY, summarize } from "./storage.js";
 import { normalizeAnnotation } from "./identity-migration.js";
+import { needsSourceSchema, validSource } from "./sources.js";
 
 export const MAX_BACKUP_BYTES = 10 * 1024 * 1024;
 const FORMAT = "glint-backup";
@@ -12,7 +13,11 @@ export function createBackup(data) {
   return {
     format: FORMAT,
     // Older Glint versions must not discard the conservative recovery policy.
-    version: annotations.some((row) => row.recovery) ? 2 : 1,
+    version: annotations.some(needsSourceSchema)
+      ? 3
+      : annotations.some((row) => row.recovery)
+        ? 2
+        : 1,
     exportedAt: new Date().toISOString(),
     annotations,
   };
@@ -21,10 +26,10 @@ export function createBackup(data) {
 export function validateBackup(backup) {
   if (
     backup?.format !== FORMAT ||
-    ![1, 2].includes(backup.version) ||
+    ![1, 2, 3].includes(backup.version) ||
     !Array.isArray(backup.annotations)
   )
-    throw new Error("Choose a Glint JSON backup (version 1 or 2).");
+    throw new Error("Choose a Glint JSON backup (version 1, 2 or 3).");
   if (
     backup.annotations.length > 20000 ||
     new TextEncoder().encode(JSON.stringify(backup)).length > MAX_BACKUP_BYTES
@@ -54,7 +59,9 @@ export function validateBackup(backup) {
       !row.id ||
       !row.conversation ||
       !isColor(row.color) ||
-      !["page", "message"].includes(row.scope) ||
+      !["page", "message", "document", "conversation"].includes(row.scope) ||
+      !validSource(row) ||
+      (needsSourceSchema(row) && backup.version !== 3) ||
       !(row.messageId === null || typeof row.messageId === "string") ||
       !Number.isFinite(row.createdAt) ||
       row.createdAt < 0 ||
@@ -80,7 +87,7 @@ export function validateBackup(backup) {
         !row.recovery.conversation ||
         typeof row.recovery.id !== "string" ||
         !row.recovery.id ||
-        row.scope !== "page" ||
+        !["page", "conversation", "document"].includes(row.scope) ||
         row.messageId !== null)
     )
       invalid();
@@ -97,12 +104,21 @@ export function validateBackup(backup) {
     )
       invalid();
     // Copy the storage schema explicitly; never merge arbitrary imported object properties.
-    return normalizeAnnotation({
+    const normalized = normalizeAnnotation({
       id: row.id,
       conversation: row.conversation,
       provider: row.provider,
       messageId: row.messageId,
       scope: row.scope,
+      ...(row.source
+        ? {
+            source: {
+              kind: row.source.kind,
+              key: row.source.key,
+              name: row.source.name,
+            },
+          }
+        : {}),
       url: row.url,
       ...(row.recovery
         ? {
@@ -127,6 +143,8 @@ export function validateBackup(backup) {
         end: a.end,
       },
     });
+    if (!validSource(normalized)) invalid();
+    return normalized;
   });
 }
 
@@ -189,6 +207,7 @@ export function readableExport(backup, format = "txt") {
         "",
       );
       if (row.note) lines.push(`Note: ${escape(row.note)}`, "");
+      if (row.source) lines.push(`Document: ${escape(row.source.name)}`, "");
       lines.push(
         `Source: ${escape(row.url)}`,
         `Colour: ${escape(row.color)}`,

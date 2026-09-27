@@ -1,5 +1,6 @@
 import { keyFor, LIBRARY_KEY, summarize } from "./storage.js";
 import { validateBackup } from "./transfer.js";
+import { needsSourceSchema } from "./sources.js";
 
 export const SYNC_KEY = "glint-local-sync-v1";
 export const HOST = "com.glint.sync";
@@ -9,7 +10,7 @@ const bytes = (value) => new TextEncoder().encode(JSON.stringify(value)).length;
 function checked(row) {
   const normalized = validateBackup({
     format: "glint-backup",
-    version: 2,
+    version: 3,
     annotations: [row],
   })[0];
   if (bytes(normalized) > 96 * 1024)
@@ -49,8 +50,16 @@ export function createLocalSync(browser, serial) {
       );
     const result = await browser.runtime.sendNativeMessage(HOST, {
       protocol: 1,
+      annotationSchema: 3,
       ...message,
     });
+    if (
+      result?.annotationSchema !== 3 &&
+      message.operations?.some((op) => needsSourceSchema(op.row))
+    )
+      throw new Error(
+        "Update Glint for Mac to sync file-bound highlights. Pending changes remain saved locally.",
+      );
     if (!result?.ok || result.protocol !== 1)
       throw new Error(
         result?.error ||

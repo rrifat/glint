@@ -435,6 +435,78 @@ try {
   );
   let response = await zen.send({ type: "sync-now" });
   assert.equal(response.status.error, "", JSON.stringify(response));
+  const fileConversation = "chatgpt:conversation:sync-files";
+  const fileStorageKey = `annotations:${fileConversation}`;
+  const fileRow = {
+    ...row,
+    id: "source-bound-sync",
+    conversation: fileConversation,
+    provider: "chatgpt",
+    scope: "document",
+    url: "https://chatgpt.com/c/sync-files",
+    source: {
+      kind: "chatgpt-file",
+      key: "chatgpt-file:sync-files:message:2:notes.md",
+      name: "notes.md",
+    },
+  };
+  assert.equal(
+    (
+      await zen.send({
+        type: "save",
+        conversation: fileConversation,
+        annotation: fileRow,
+      })
+    ).ok,
+    true,
+  );
+  for (const browser of [zen, helium])
+    assert.equal((await browser.send({ type: "sync-now" })).status.error, "");
+  const fileReceived = await helium.evaluate(
+    `chrome.storage.local.get(${JSON.stringify(fileStorageKey)})`,
+  );
+  assert.deepEqual(fileReceived[fileStorageKey][0].source, fileRow.source);
+  assert.equal(
+    (
+      await helium.send({
+        type: "update",
+        conversation: fileConversation,
+        id: fileRow.id,
+        note: "File note from Chromium",
+      })
+    ).ok,
+    true,
+  );
+  for (const browser of [helium, zen])
+    assert.equal((await browser.send({ type: "sync-now" })).status.error, "");
+  const fileEdited = await zen.evaluate(
+    `browser.storage.local.get(${JSON.stringify(fileStorageKey)})`,
+  );
+  assert.equal(fileEdited[fileStorageKey][0].note, "File note from Chromium");
+  assert.deepEqual(fileEdited[fileStorageKey][0].source, fileRow.source);
+  assert.equal(
+    (
+      await helium.send({
+        type: "delete",
+        conversation: fileConversation,
+        id: fileRow.id,
+      })
+    ).ok,
+    true,
+  );
+  for (const browser of [helium, zen])
+    assert.equal((await browser.send({ type: "sync-now" })).status.error, "");
+  assert.equal(
+    (
+      await zen.evaluate(
+        `browser.storage.local.get(${JSON.stringify(fileStorageKey)})`,
+      )
+    )[fileStorageKey].length,
+    0,
+  );
+  console.log(
+    "PASS: installed Zen/Chromium file identity survives native sync and note edits; deletion reaches both browsers.",
+  );
   // Terminate the source browser before the destination retrieves its data.
   zen.close();
   response = await helium.send({ type: "sync-now" });
@@ -451,7 +523,7 @@ try {
     afterBootstrap: heapBefore,
     afterEach20Exchanges: heapSamples,
     limitation:
-      "Chromium background-worker V8 heap after explicit GC, debugger attached, 170 bootstrap highlights plus one exchanged highlight. Not total browser/extension RAM or a Firefox memory profile.",
+      "Chromium background-worker V8 heap after explicit GC, debugger attached, 170 bootstrap highlights plus a generic exchange and a source-bound save/edit/delete cycle. Not total browser/extension RAM or a Firefox memory profile.",
   };
   await writeFile(
     "build/browser-sync-heap.json",

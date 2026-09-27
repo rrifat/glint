@@ -30,7 +30,7 @@ func string(_ row: [String: Any], _ key: String) throws -> String {
 func validate(_ row: [String: Any]) throws {
     for field in ["id", "conversation", "provider", "scope", "url"] { _ = try string(row, field) }
     guard row["note"] is String, row["title"] is String,
-        ["page", "message"].contains(row["scope"] as? String ?? ""),
+        ["page", "message", "document", "conversation"].contains(row["scope"] as? String ?? ""),
         row["messageId"] is String || row["messageId"] is NSNull,
         let url = URL(string: row["url"] as? String ?? ""),
         ["http", "https"].contains(url.scheme ?? ""),
@@ -46,6 +46,30 @@ func validate(_ row: [String: Any]) throws {
             options: .regularExpression) != nil,
         try json(row).utf8.count <= maxRow
     else { try fail("Invalid or oversized highlight (maximum 96 KiB)") }
+    let scope = row["scope"] as? String ?? ""
+    if scope == "document" {
+        guard row["provider"] as? String == "chatgpt", row["messageId"] is NSNull,
+            let source = row["source"] as? [String: Any],
+            source["kind"] as? String == "chatgpt-file",
+            let key = source["key"] as? String, key.utf16.count <= 4096,
+            let name = source["name"] as? String
+        else { try fail("Invalid document source") }
+        let parts = key.split(separator: ":", maxSplits: 4, omittingEmptySubsequences: false).map(
+            String.init)
+        guard parts.count == 5, parts[0] == "chatgpt-file", !parts[1].isEmpty,
+            !parts[2].isEmpty, parts[3].range(of: "^[0-9]+$", options: .regularExpression) != nil,
+            !parts[4].isEmpty, !key.contains("\n"), !key.contains("\r"),
+            row["conversation"] as? String == "chatgpt:conversation:\(parts[1])",
+            name == parts[4]
+        else { try fail("Invalid document source") }
+    } else {
+        guard row["source"] == nil else { try fail("Unexpected document source") }
+        if scope == "conversation" {
+            guard row["provider"] as? String == "chatgpt", row["messageId"] is NSNull,
+                (row["conversation"] as? String ?? "").hasPrefix("chatgpt:conversation:")
+            else { try fail("Invalid conversation source") }
+        }
+    }
 }
 final class Database {
     var db: OpaquePointer?
@@ -67,7 +91,8 @@ final class Database {
             try run(
                 "INSERT OR IGNORE INTO meta VALUES ('schema','1'),('seq','0'),('database',?)",
                 [UUID().uuidString])
-            guard try scalar("SELECT value FROM meta WHERE key='schema'") == "1" else {
+            guard ["1", "2"].contains(try scalar("SELECT value FROM meta WHERE key='schema'"))
+            else {
                 try fail("Unsupported database version")
             }
             try run(
@@ -165,7 +190,7 @@ final class Database {
             noteRev = rev
             colorRev = rev
         } else if kind == "seed" {
-            let fields = ["note", "color", "anchor", "scope", "messageId", "recovery"]
+            let fields = ["note", "color", "anchor", "scope", "messageId", "recovery", "source"]
             if try fields.contains(where: {
                 try json(row[$0] ?? NSNull()) != json(incoming[$0] ?? NSNull())
             }) {
@@ -215,12 +240,19 @@ final class Database {
             )
         }
         let command = request["command"] as? String ?? "exchange"
+        let sourceCapable = (request["annotationSchema"] as? Int ?? 2) >= 3
         if command == "conflicts" {
+            try run("BEGIN")
+            let sourceDatabase = try scalar("SELECT value FROM meta WHERE key='schema'") == "2"
+            if !sourceCapable && sourceDatabase {
+                try fail(
+                    "Update Glint in this browser: shared highlights require annotation schema 3")
+            }
             let after = request["after"] as? Int ?? 0
             let rows = try query(
                 "SELECT * FROM conflicts WHERE seq>? ORDER BY seq LIMIT 5", [String(after)])
-            return [
-                "ok": true, "protocol": 1, "database": identity,
+            let result: [String: Any] = [
+                "ok": true, "protocol": 1, "annotationSchema": 3, "database": identity,
                 "conflicts": try rows.map { r in
                     [
                         "seq": Int(r["seq"]!)!, "id": r["id"]!, "reason": r["reason"]!,
@@ -228,6 +260,8 @@ final class Database {
                     ] as [String: Any]
                 },
             ]
+            try run("COMMIT")
+            return result
         }
         guard command == "exchange", let ops = request["operations"] as? [[String: Any]],
             ops.count <= 25,
@@ -236,10 +270,22 @@ final class Database {
         let client = try string(request, "client")
         try run("BEGIN IMMEDIATE")
         do {
+            let hasSources = ops.contains { op in
+                guard let row = op["row"] as? [String: Any] else { return false }
+                return ["document", "conversation"].contains(row["scope"] as? String ?? "")
+            }
+            let sourceDatabase = try scalar("SELECT value FROM meta WHERE key='schema'") == "2"
+            if !sourceCapable && (hasSources || sourceDatabase) {
+                try fail(
+                    "Update Glint in this browser: shared highlights require annotation schema 3")
+            }
             guard cursor <= Int(try scalar("SELECT value FROM meta WHERE key='seq'"))! else {
                 try fail("Shared database revision moved backwards; restore requires review")
             }
             for op in ops { try apply(op, client: client) }
+            // The tables remain compatible, but an old helper must refuse this
+            // database rather than serve source-bound records to an old client.
+            if hasSources { try run("UPDATE meta SET value='2' WHERE key='schema'") }
             let changes = try query(
                 "SELECT row,rev,deleted FROM records WHERE rev>? ORDER BY rev LIMIT 5",
                 [String(cursor)])
@@ -250,7 +296,7 @@ final class Database {
                     [String(last)]) != "0"
             let count = Int(try scalar("SELECT COUNT(*) FROM conflicts"))!
             let result: [String: Any] = [
-                "ok": true, "protocol": 1, "database": identity,
+                "ok": true, "protocol": 1, "annotationSchema": 3, "database": identity,
                 "ack": ops.map { $0["op"]! }, "cursor": last, "more": more, "conflictCount": count,
                 "changes": try changes.map {
                     [
@@ -310,7 +356,7 @@ do {
     let message =
         (error as? Failure)?.message ?? "Cannot access the local helper configuration or database"
     let data = try! JSONSerialization.data(withJSONObject: [
-        "ok": false, "error": message, "protocol": 1,
+        "ok": false, "error": message, "protocol": 1, "annotationSchema": 3,
     ])
     var count = UInt32(data.count).littleEndian
     FileHandle.standardOutput.write(Data(bytes: &count, count: 4))

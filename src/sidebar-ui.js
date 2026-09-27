@@ -1,5 +1,6 @@
 import { COLORS, colorValue, colorName } from "./colors.js";
 import { loadSavedColors, deleteSavedColor } from "./saved-colors.js";
+import { legacySource } from "./sources.js";
 
 export function element(tag, { className, text, attrs = {}, on = {} } = {}) {
   const node = document.createElement(tag);
@@ -26,7 +27,10 @@ export function website(url) {
     return "Saved pages";
   }
 }
-export function makeCard(initial, { change, jump, drafts, current = false }) {
+export function makeCard(
+  initial,
+  { change, jump, drafts, sourceLink, current = false },
+) {
   let annotation = initial;
   const article = element("article", { className: "highlight-card" });
   const quote = element("button", {
@@ -35,6 +39,7 @@ export function makeCard(initial, { change, jump, drafts, current = false }) {
   });
   const editor = element("details", { className: "editor" });
   const recoveryStatus = element("p", { className: "muted" });
+  const sourceStatus = element("p", { className: "muted source-status" });
   recoveryStatus.hidden = true;
   const summary = element("summary");
   const label = element("span", { text: "Edit highlight" });
@@ -47,6 +52,74 @@ export function makeCard(initial, { change, jump, drafts, current = false }) {
   let select, picker, note, saveNote, noteStatus;
   editor.addEventListener("toggle", () => {
     if (!editor.open || select) return;
+    if (current && legacySource(annotation) && sourceLink) {
+      const choices = element("div", { className: "source-choice" });
+      const explanation = element("p", {
+        className: "muted",
+        text: "Choose where this older highlight belongs. Confirmation replaces it with a linked copy, keeping its colour and saved note.",
+      });
+      const result = element("p", {
+        className: "muted",
+        attrs: { role: "status" },
+      });
+      const confirm = element("button", {
+        text: "Confirm source",
+        attrs: { hidden: "" },
+      });
+      const cancel = element("button", {
+        text: "Cancel",
+        attrs: { hidden: "" },
+      });
+      let preview, destination;
+      const buttons = [
+        ["document", "Link to open document"],
+        ["conversation", "Use in conversation"],
+      ].map(([value, text]) =>
+        element("button", {
+          text,
+          on: {
+            click: async () => {
+              preview = null;
+              confirm.hidden = cancel.hidden = true;
+              buttons.forEach((b) => (b.disabled = true));
+              try {
+                preview = await sourceLink(annotation, value);
+                destination = value;
+                result.textContent = `Found one matching passage in ${preview.name}. Confirm this source.`;
+                confirm.hidden = cancel.hidden = false;
+              } catch (error) {
+                result.textContent = error.message;
+              } finally {
+                buttons.forEach((b) => (b.disabled = false));
+              }
+            },
+          },
+        }),
+      );
+      cancel.addEventListener("click", () => {
+        preview = null;
+        confirm.hidden = cancel.hidden = true;
+        result.textContent = "";
+      });
+      confirm.addEventListener("click", async () => {
+        if (!preview) return;
+        confirm.disabled = cancel.disabled = true;
+        buttons.forEach((b) => (b.disabled = true));
+        try {
+          await sourceLink(annotation, destination, preview);
+          result.textContent = "Source linked.";
+        } catch (error) {
+          result.textContent = error.message;
+        } finally {
+          preview = null;
+          confirm.hidden = cancel.hidden = true;
+          confirm.disabled = cancel.disabled = false;
+          buttons.forEach((b) => (b.disabled = false));
+        }
+      });
+      choices.append(explanation, ...buttons, result, confirm, cancel);
+      editor.append(choices);
+    }
     const controls = element("div", { className: "actions" });
     select = element("select", { attrs: { "aria-label": "Highlight colour" } });
     for (const color of COLORS)
@@ -179,17 +252,32 @@ export function makeCard(initial, { change, jump, drafts, current = false }) {
     editor.append(controls, noteLabel, saveNote, noteStatus);
     update(annotation);
   });
-  article.append(quote, recoveryStatus, editor);
+  article.append(quote, sourceStatus, recoveryStatus, editor);
   function update(next) {
     annotation = next;
+    sourceStatus.hidden = !legacySource(next) && next.scope !== "document";
+    sourceStatus.textContent = legacySource(next)
+      ? "Unresolved · source not recorded. Choose a source in Edit highlight."
+      : next.scope === "document"
+        ? `${next.source.name} · ${
+            !current
+              ? "File highlight"
+              : next.sourceStatus === "matched"
+                ? "Matched in original file"
+                : next.sourceStatus === "closed"
+                  ? "Unresolved · open the original file"
+                  : "Unresolved · passage missing, changed or ambiguous"
+          }`
+        : "";
     recoveryStatus.hidden = !next.recovery;
-    recoveryStatus.textContent = !current
-      ? "Linked copy · edits are independent of the original"
-      : next.recoveryStatus === "matched"
-        ? "Linked copy · matched in loaded text"
-        : next.recoveryStatus === "ambiguous"
-          ? "Linked copy · unresolved: ambiguous match"
-          : "Linked copy · unresolved: passage not found in loaded text";
+    recoveryStatus.textContent =
+      !current || next.scope === "document" || legacySource(next)
+        ? "Linked copy · edits are independent of the original"
+        : next.recoveryStatus === "matched"
+          ? "Linked copy · matched in loaded text"
+          : next.recoveryStatus === "ambiguous"
+            ? "Linked copy · unresolved: ambiguous match"
+            : "Linked copy · unresolved: passage not found in loaded text";
     article.style.setProperty("--accent", colorValue(next.color));
     quote.textContent = next.anchor.exact;
     quote.title = current ? "Go to passage" : "Open saved page";

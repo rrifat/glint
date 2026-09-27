@@ -17,7 +17,7 @@ let refreshVersion = 0,
   libraryVersion = 0,
   refreshTimer;
 const drafts = new Map();
-const handlers = { change, jump, drafts };
+const handlers = { change, jump, drafts, sourceLink };
 const header = element("header");
 const top = element("div", { className: "header-top" });
 top.append(element("span", { className: "eyebrow", text: "GLINT" }));
@@ -203,6 +203,7 @@ async function refresh() {
       conversation: context?.conversation || "",
       tabId: tab?.id ?? null,
       windowId: tab?.windowId ?? null,
+      url: tab?.url || "",
     };
     source.textContent = website(tab?.url);
     title.textContent =
@@ -211,14 +212,13 @@ async function refresh() {
     currentCount.textContent = String(rows.length);
     empty.hidden = rows.length > 0;
     currentList.update(
-      rows.map((row) =>
-        row.recovery
-          ? {
-              ...row,
-              recoveryStatus: context?.recoveryStatuses?.[row.id] || "missing",
-            }
-          : row,
-      ),
+      rows.map((row) => ({
+        ...row,
+        sourceStatus: context?.sourceStatuses?.[row.id],
+        ...(row.recovery
+          ? { recoveryStatus: context?.recoveryStatuses?.[row.id] || "missing" }
+          : {}),
+      })),
     );
     if (!context) {
       empty.textContent =
@@ -390,6 +390,30 @@ async function change(annotation, patch, type = "update") {
     return false;
   }
 }
+async function sourceLink(annotation, destination, preview) {
+  if (drafts.has(annotation.id))
+    throw new Error("Save your note before choosing a source.");
+  if (state.conversation !== annotation.conversation)
+    throw new Error("Return to this highlight’s conversation first.");
+  const target = preview?.target || {
+    tabId: state.tabId,
+    url: state.url,
+    conversation: state.conversation,
+  };
+  const result = await browser.runtime.sendMessage({
+    type: preview ? "source-link-confirm" : "source-link-preview",
+    id: annotation.id,
+    target,
+    destination,
+    ...(preview ? { stamp: preview.stamp } : {}),
+  });
+  if (!result?.ok)
+    throw new Error(
+      result?.error || "Could not link the highlight. Preview again.",
+    );
+  if (preview) await refresh();
+  return { ...result, target };
+}
 async function jump(annotation) {
   try {
     if (annotation.conversation !== state.conversation) {
@@ -412,7 +436,7 @@ async function jump(annotation) {
 browser.tabs.onActivated.addListener(scheduleRefresh);
 browser.runtime.onMessage?.addListener((msg, sender) => {
   if (
-    msg?.type === "recovery-status" &&
+    ["recovery-status", "source-status"].includes(msg?.type) &&
     sender?.tab?.id === state.tabId &&
     msg.conversation === state.conversation
   )

@@ -119,7 +119,7 @@ test("malformed or unsafe imports are rejected before reading storage", async ()
   }
   assert.throws(
     () =>
-      validateBackup({ format: "glint-backup", version: 3, annotations: [] }),
+      validateBackup({ format: "glint-backup", version: 4, annotations: [] }),
     /version 1/,
   );
 });
@@ -251,4 +251,46 @@ test("Chromium message channel awaits writes, exports existing records, enforces
   } finally {
     w.close();
   }
+});
+
+test("version 3 preserves file identity; older versions and malformed sources cannot silently downgrade it", () => {
+  const row = {
+    ...annotation("file"),
+    provider: "chatgpt",
+    conversation: "chatgpt:conversation:documents",
+    url: "https://chatgpt.com/c/documents",
+    scope: "document",
+    messageId: null,
+    source: {
+      kind: "chatgpt-file",
+      key: "chatgpt-file:documents:message:2:notes.md",
+      name: "notes.md",
+    },
+  };
+  const backup = createBackup({ [`annotations:${row.conversation}`]: [row] });
+  assert.equal(backup.version, 3);
+  assert.deepEqual(validateBackup(JSON.parse(JSON.stringify(backup))), [row]);
+  for (const version of [1, 2])
+    assert.throws(() => validateBackup({ ...backup, version }), /invalid/);
+  for (const patch of [
+    { source: undefined },
+    { scope: "page" },
+    { messageId: "message" },
+    {
+      source: { ...row.source, key: "chatgpt-file:another:message:2:notes.md" },
+    },
+    { source: { ...row.source, name: "wrong.md" } },
+    { source: { ...row.source, kind: "filename" } },
+    { url: "https://chatgpt.com/c/another" },
+  ])
+    assert.throws(
+      () => validateBackup({ ...backup, annotations: [{ ...row, ...patch }] }),
+      /invalid/,
+    );
+  const conversationRow = { ...row, scope: "conversation" };
+  delete conversationRow.source;
+  assert.deepEqual(
+    validateBackup({ ...backup, annotations: [conversationRow] }),
+    [conversationRow],
+  );
 });

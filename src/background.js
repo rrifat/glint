@@ -1,10 +1,11 @@
 import { keyFor, readConversation, LIBRARY_KEY, summarize } from "./storage.js";
 import { isColor } from "./colors.js";
 import { browser, onMessage } from "./browser.js";
-import { createBackup, importChanges } from "./transfer.js";
+import { createBackup, importChanges, validateBackup } from "./transfer.js";
 import { adapterFor, stableConversationIdentity } from "./adapters.js";
 import { ensureIdentityMigration } from "./identity-migration.js";
 import { recover } from "./recovery-background.js";
+import { linkSource } from "./source-link.js";
 import { createLocalSync } from "./local-sync.js";
 import {
   SAVED_COLORS_KEY,
@@ -57,6 +58,8 @@ onMessage((msg, sender) => {
       "import",
       "recovery-preview",
       "recovery-confirm",
+      "source-link-preview",
+      "source-link-confirm",
     ].includes(msg?.type)
   )
     return;
@@ -82,6 +85,11 @@ onMessage((msg, sender) => {
     }
     if (msg.type === "recovery-preview" || msg.type === "recovery-confirm")
       return recover(msg, sender, sync.commit);
+    if (
+      msg.type === "source-link-preview" ||
+      msg.type === "source-link-confirm"
+    )
+      return linkSource(msg, sender, sync.commit);
     if (msg.type === "load") {
       if (
         typeof msg.conversation !== "string" ||
@@ -166,7 +174,13 @@ onMessage((msg, sender) => {
           stableConversationIdentity(a.url) !== msg.conversation)
       )
         throw new Error("Invalid annotation");
-      rows.push(a);
+      rows.push(
+        validateBackup({
+          format: "glint-backup",
+          version: 3,
+          annotations: [a],
+        })[0],
+      );
     } else {
       const i = rows.findIndex((a) => a.id === msg.id);
       if (i < 0)
@@ -203,9 +217,14 @@ onMessage((msg, sender) => {
   });
   return task.then((result) => {
     if (
-      ["save", "update", "delete", "import", "recovery-confirm"].includes(
-        msg.type,
-      )
+      [
+        "save",
+        "update",
+        "delete",
+        "import",
+        "recovery-confirm",
+        "source-link-confirm",
+      ].includes(msg.type)
     )
       void sync.run();
     return { ok: true, ...result };

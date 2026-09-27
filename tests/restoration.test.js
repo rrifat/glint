@@ -405,3 +405,172 @@ test("ID-less highlights survive provider selector loss and clear across convers
     f.close();
   }
 });
+
+const fileKey = (id = "file-message", name = "notes.md") =>
+  `chatgpt-file:documents:${id}:2:${name}`;
+const preview = (key = fileKey(), text = "Before. A quoted passage. After.") =>
+  `<div role="tabpanel" data-tab-id="${key}"><p>${text}</p></div>`;
+
+test("file highlights never move into copied messages or another file, and survive reopening", async () => {
+  const f = await fixture(
+    '<div data-chatgpt-search-message-ids="user"><p>Before. A quoted passage. After.</p></div>' +
+      preview(),
+    "https://chatgpt.com/c/documents",
+  );
+  try {
+    const panel = f.w.document.querySelector('[role="tabpanel"]');
+    f.select(panel.querySelector("p"), "A quoted passage");
+    f.ui.querySelector('[data-color="yellow"]').click();
+    await f.settle();
+    assert.equal(f.rows[0].scope, "document");
+    assert.equal(f.rows[0].source.key, fileKey());
+    const saved = JSON.stringify(f.rows);
+    assert.equal(
+      f.painted()[0].startContainer.parentElement.closest('[role="tabpanel"]'),
+      panel,
+    );
+    panel.remove();
+    await f.settle(200);
+    assert.equal(
+      f.painted().length,
+      0,
+      "identical quote AND surrounding text in user message must not be used",
+    );
+    assert.match((await f.scroll(f.rows[0].id)).reason, /original file/);
+    f.w.document.body.insertAdjacentHTML(
+      "beforeend",
+      preview(fileKey("other-message")),
+    );
+    await f.settle(200);
+    assert.equal(
+      f.painted().length,
+      0,
+      "same filename and text from another message is a different source",
+    );
+    f.w.document.querySelector('[role="tabpanel"]').remove();
+    f.w.document.body.append(panel);
+    await f.settle(200);
+    assert.equal(f.painted().length, 1);
+    await f.reload();
+    assert.equal(f.painted().length, 1);
+    assert.equal(
+      JSON.stringify(f.rows),
+      saved,
+      "restoration must not rewrite source or anchor",
+    );
+    panel.querySelector("p").textContent = "Changed. A quoted passage. After.";
+    await f.settle(200);
+    assert.equal(f.painted().length, 0, "changed source context is unresolved");
+  } finally {
+    f.close();
+  }
+});
+
+test("file key changes invalidate same-node ranges and selections; duplicate previews fail closed", async () => {
+  const f = await fixture(preview(), "https://chatgpt.com/c/documents");
+  try {
+    const panel = f.w.document.querySelector('[role="tabpanel"]');
+    f.select(panel.querySelector("p"), "A quoted passage");
+    panel.dataset.tabId = fileKey("other");
+    f.ui.querySelector('[data-color="yellow"]').click();
+    await f.settle();
+    assert.equal(f.rows.length, 0);
+    assert.match(
+      f.ui.querySelector(".status").textContent,
+      /source document changed/,
+    );
+    panel.dataset.tabId = fileKey();
+    f.select(panel.querySelector("p"), "A quoted passage");
+    f.ui.querySelector('[data-color="yellow"]').click();
+    await f.settle();
+    panel.dataset.tabId = fileKey("other");
+    await f.settle(200);
+    assert.equal(f.painted().length, 0);
+    panel.dataset.tabId = fileKey();
+    f.w.document.body.append(panel.cloneNode(true));
+    await f.settle(200);
+    assert.equal(
+      f.painted().length,
+      0,
+      "duplicate matching source containers are ambiguous",
+    );
+    panel.nextElementSibling.remove();
+    panel.hidden = true;
+    await f.settle(200);
+    assert.equal(f.painted().length, 0);
+    panel.hidden = false;
+    await f.settle(200);
+    assert.equal(f.painted().length, 1);
+  } finally {
+    f.close();
+  }
+});
+
+test("legacy ChatGPT page highlights await explicit source choice; current message IDs exclude previews", async () => {
+  const f = await fixture(
+    '<div data-chatgpt-selection-message-id="assistant"><p>Before. A quoted passage. After.</p></div>' +
+      preview(),
+    "https://chatgpt.com/c/documents",
+  );
+  try {
+    const message = f.w.document.querySelector(
+      "[data-chatgpt-selection-message-id]",
+    );
+    f.select(message.querySelector("p"), "A quoted passage");
+    f.ui.querySelector('[data-color="yellow"]').click();
+    await f.settle();
+    assert.equal(f.rows[0].messageId, "assistant");
+    assert.equal(f.rows[0].scope, "message");
+    message.remove();
+    await f.settle(200);
+    assert.equal(
+      f.painted().length,
+      0,
+      "missing-message fallback cannot use matching document text",
+    );
+    f.rows[0].scope = "page";
+    f.rows[0].messageId = null;
+    await f.reload();
+    assert.equal(f.painted().length, 0);
+    assert.match((await f.scroll(f.rows[0].id)).reason, /no recorded source/);
+    f.w.document.body.append(message);
+    await f.settle(200);
+    assert.equal(
+      f.painted().length,
+      0,
+      "legacy record cannot guess conversation either",
+    );
+  } finally {
+    f.close();
+  }
+});
+
+test("unknown previews and selections crossing file boundaries cannot create page-scoped records", async () => {
+  const f = await fixture(
+    '<aside data-app-shell-focus-area="right-panel"><p>Unsupported text</p></aside>' +
+      preview(),
+    "https://chatgpt.com/c/documents",
+  );
+  try {
+    f.select(f.w.document.querySelector("aside p"), "Unsupported text");
+    assert.equal(f.ui.querySelector(".palette").hidden, true);
+    f.ui.querySelector('[data-color="yellow"]').click();
+    await f.settle();
+    assert.equal(f.rows.length, 0);
+    const a = f.w.document.querySelector("aside p").firstChild;
+    const b = f.w.document.querySelector('[role="tabpanel"] p').firstChild;
+    const r = f.w.document.createRange();
+    r.setStart(a, 0);
+    r.setEnd(b, 8);
+    f.w.getSelection().removeAllRanges();
+    f.w.getSelection().addRange(r);
+    f.w.document.body.dispatchEvent(
+      new f.w.MouseEvent("mouseup", { bubbles: true }),
+    );
+    f.ui.querySelector('[data-color="yellow"]').click();
+    await f.settle();
+    assert.equal(f.rows.length, 0);
+  } finally {
+    f.close();
+  }
+});

@@ -10,6 +10,7 @@ import {
   rangeFromMatch,
 } from "./anchors.js";
 import { recoveryMatch } from "./recovery.js";
+import { legacySource } from "./sources.js";
 const recoveryDocument = crypto.randomUUID();
 const recoveryStatuses = new Map();
 import { keyFor, loadConversation } from "./storage.js";
@@ -27,6 +28,8 @@ let byMessage = new Map();
 const ranges = new Map();
 const fallbackIds = new Set();
 const fallbackStatuses = new Map();
+const sourceStatuses = new Map();
+let selectedScope = null;
 let selected = null;
 let selectedText = null;
 let generation = 0;
@@ -205,11 +208,12 @@ function showPalette(rect) {
   positionPalette();
 }
 function selectedHighlights(range) {
+  const previews = previewRoots();
   return annotations
     .filter((a) => {
       const saved = ranges.get(a.id);
       return (
-        validRange(saved, a.anchor.exact) &&
+        annotationRangeValid(a, previews) &&
         range.compareBoundaryPoints(Range.START_TO_END, saved) > 0 &&
         range.compareBoundaryPoints(Range.END_TO_START, saved) < 0
       );
@@ -236,6 +240,52 @@ function validRange(range, exact) {
     return false;
   }
 }
+function previewRoots() {
+  return adapter.previewSelector
+    ? [...document.querySelectorAll(adapter.previewSelector)]
+    : [];
+}
+function scopeForRange(range, previews) {
+  const root = adapter.documentRoot(range.startContainer);
+  const source = root && adapter.source(root);
+  if (root) {
+    if (!source || !root.contains(range.endContainer))
+      throw new Error("Select a passage within one supported file preview.");
+    return { root, source, scope: "document", exclude: "" };
+  }
+  if ((previews || previewRoots()).some((panel) => range.intersectsNode(panel)))
+    throw new Error(
+      "This preview cannot be identified safely. Select a passage in a supported file preview or in the conversation.",
+    );
+  let message = adapter.root(range.startContainer);
+  if (!message.contains(range.endContainer)) message = document.body;
+  return {
+    root: message,
+    scope:
+      message === document.body
+        ? adapter.name === "chatgpt" &&
+          conversation.startsWith("chatgpt:conversation:")
+          ? "conversation"
+          : "page"
+        : "message",
+    exclude: adapter.previewSelector,
+  };
+}
+function scopeKey(info) {
+  return info.source?.key || info.scope;
+}
+function annotationRangeValid(row, previews) {
+  const range = ranges.get(row.id);
+  if (!validRange(range, row.anchor.exact) || legacySource(row)) return false;
+  try {
+    const info = scopeForRange(range, previews);
+    return row.scope === "document"
+      ? info.source?.key === row.source?.key
+      : info.scope !== "document";
+  } catch {
+    return false;
+  }
+}
 async function editHighlights(type, color) {
   if (
     adapter.identity() !== conversation ||
@@ -251,7 +301,7 @@ async function editHighlights(type, color) {
     (selected && !validRange(selected, selectedText)) ||
     ids.some((id) => {
       const row = annotations.find((a) => a.id === id);
-      return !row || !validRange(ranges.get(id), row.anchor.exact);
+      return !row || !annotationRangeValid(row);
     })
   ) {
     dismissPalette();
@@ -304,6 +354,13 @@ function capture() {
   }
   selected = range.cloneRange();
   selectedText = range.toString();
+  try {
+    selectedScope = scopeKey(scopeForRange(range));
+  } catch (error) {
+    dismissPalette();
+    notify(error.message);
+    return;
+  }
   editingIds = selectedHighlights(range);
   showPalette(range.getBoundingClientRect());
 }
@@ -312,11 +369,12 @@ document.addEventListener("mouseup", (event) => {
   capture();
   if (!getSelection()?.isCollapsed) return;
   // Hit-test range rectangles without inserting wrappers into the page.
+  const previews = previewRoots();
   editingIds = annotations
     .filter((a) => {
       const range = ranges.get(a.id);
       return (
-        validRange(range, a.anchor.exact) &&
+        annotationRangeValid(a, previews) &&
         [...range.getClientRects()].some(
           (rect) =>
             event.clientX >= rect.left &&
@@ -334,6 +392,7 @@ function dismissPalette() {
   palette.hidden = true;
   selected = null;
   selectedText = null;
+  selectedScope = null;
   editingIds = [];
   paletteRect = null;
   paletteConversation = null;
@@ -371,16 +430,19 @@ async function save(color = "yellow") {
       dismissPalette();
       throw new Error("The selection changed. Select the passage again.");
     }
-    let root = adapter.root(range.startContainer);
-    if (!root.contains(range.endContainer)) root = document.body;
-    const anchor = createAnchor(root, range);
+    const info = scopeForRange(range);
+    if (selected && selectedScope !== scopeKey(info))
+      throw new Error("The source document changed. Select the passage again.");
+    const { root } = info;
+    const anchor = createAnchor(root, range, info.exclude);
     if (!anchor.exact.trim()) throw new Error("Select readable page text.");
     const annotation = {
       id: crypto.randomUUID(),
       conversation,
       provider: adapter.name,
       messageId: adapter.messageId(root),
-      scope: root === document.body ? "page" : "message",
+      scope: info.scope,
+      ...(info.source ? { source: info.source } : {}),
       anchor,
       color,
       note: "",
@@ -418,12 +480,13 @@ const registered = new Set();
 const updatePdfLayers = createPdfLayerTracker();
 function register() {
   if (!supported) return;
+  const previews = previewRoots();
   const groups = new Map(COLORS.map((color) => [highlightName(color), []]));
   const customColors = new Set();
   for (const annotation of annotations) {
     if (!isColor(annotation.color)) continue;
     const range = ranges.get(annotation.id);
-    if (!validRange(range, annotation.anchor.exact)) continue;
+    if (!annotationRangeValid(annotation, previews)) continue;
     const name = highlightName(annotation.color);
     if (!groups.has(name)) groups.set(name, []);
     groups.get(name).push(range);
@@ -451,9 +514,11 @@ function register() {
 function restore(root) {
   // One temporary index for all recovered passages, across provider boundaries.
   if (root === document.body && annotations.some((a) => a.recovery)) {
-    const index = textIndex(root);
+    const index = textIndex(root, adapter.previewSelector);
     let statusChanged = false;
-    for (const a of annotations.filter((a) => a.recovery)) {
+    for (const a of annotations.filter(
+      (a) => a.recovery && a.scope !== "document" && !legacySource(a),
+    )) {
       const match = recoveryMatch(index.text, a.anchor);
       if (recoveryStatuses.get(a.id) !== match.status) statusChanged = true;
       recoveryStatuses.set(a.id, match.status);
@@ -473,14 +538,16 @@ function restore(root) {
   const id = adapter.messageId(root);
   const candidates =
     root === document.body
-      ? annotations.filter((a) => a.scope === "page")
+      ? annotations.filter(
+          (a) => a.scope === "page" || a.scope === "conversation",
+        )
       : id
         ? [...(byMessage.get(id) || [])]
         : [];
   for (const a of candidates) {
-    if (a.recovery) continue;
-    if (a.scope === "page" && root !== document.body) continue;
-    const range = resolveAnchor(root, a.anchor);
+    if (a.recovery || a.scope === "document" || legacySource(a)) continue;
+    if (a.scope !== "message" && root !== document.body) continue;
+    const range = resolveAnchor(root, a.anchor, adapter.previewSelector);
     if (range) ranges.set(a.id, range);
     else if (
       ranges.get(a.id)?.startContainer &&
@@ -517,7 +584,7 @@ function restoreWithoutIdentity() {
   // One temporary page index for all missing/anonymous message identities.
   // Recompute even valid fallback ranges: newly loaded duplicates can invalidate
   // uniqueness. Never rewrite stored IDs, anchors or offsets from this result.
-  const index = textIndex(document.body);
+  const index = textIndex(document.body, adapter.previewSelector);
   for (const row of rows) {
     fallbackIds.add(row.id);
     const match = contextMatch(index.text, row.anchor);
@@ -531,6 +598,42 @@ function restoreWithoutIdentity() {
     else ranges.delete(row.id);
   }
 }
+function restoreSources() {
+  const previous = JSON.stringify([...sourceStatuses]);
+  sourceStatuses.clear();
+  const groups = new Map();
+  for (const row of annotations) {
+    if (legacySource(row)) {
+      ranges.delete(row.id);
+      sourceStatuses.set(row.id, "needs-source");
+    } else if (row.scope === "document") {
+      ranges.delete(row.id);
+      const key = row.source?.key;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(row);
+    }
+  }
+  const roots = adapter
+    .documentRoots()
+    .filter((root) => !root.closest('[hidden], [aria-hidden="true"]'));
+  for (const [key, rows] of groups) {
+    const matches = roots.filter((root) => adapter.source(root)?.key === key);
+    const root = matches.length === 1 ? matches[0] : null;
+    const index = root ? textIndex(root) : null;
+    for (const row of rows) {
+      const match = index
+        ? contextMatch(index.text, row.anchor)
+        : { status: matches.length ? "ambiguous" : "closed" };
+      sourceStatuses.set(row.id, match.status);
+      if (match.status === "matched")
+        ranges.set(row.id, rangeFromMatch(root, index, match));
+    }
+  }
+  if (previous !== JSON.stringify([...sourceStatuses]))
+    browser.runtime
+      .sendMessage({ type: "source-status", conversation })
+      .catch(() => {});
+}
 async function reload() {
   const token = ++generation;
   const next = adapterFor();
@@ -543,6 +646,7 @@ async function reload() {
     byMessage.clear();
     fallbackIds.clear();
     fallbackStatuses.clear();
+    sourceStatuses.clear();
     dirty.clear();
     register();
   }
@@ -564,6 +668,7 @@ async function reload() {
   for (const root of new Set([document.body, ...adapter.roots()]))
     restore(root);
   restoreWithoutIdentity();
+  restoreSources();
   register();
 }
 const dirty = new Set();
@@ -596,8 +701,12 @@ const observer = new MutationObserver((records) => {
       if (!validRange(ranges.get(a.id), a.anchor.exact)) ranges.delete(a.id);
     for (const root of dirty) if (root.isConnected) restore(root);
     // Page-scoped selections can span several provider messages.
-    if (annotations.some((a) => a.scope === "page")) restore(document.body);
+    if (
+      annotations.some((a) => a.scope === "page" || a.scope === "conversation")
+    )
+      restore(document.body);
     restoreWithoutIdentity();
+    restoreSources();
     dirty.clear();
     register();
   }, 150);
@@ -607,12 +716,71 @@ observer.observe(document.body, {
   subtree: true,
   characterData: true,
   attributes: true,
-  attributeFilter: ["data-message-id", "id"],
+  attributeFilter: [
+    "data-message-id",
+    "data-chatgpt-selection-message-id",
+    "data-chatgpt-search-message-ids",
+    "data-tab-id",
+    "role",
+    "hidden",
+    "aria-hidden",
+    "id",
+  ],
 });
 browser.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && changes[keyFor(conversation)]) void reload();
 });
 onMessage((msg) => {
+  if (msg.type === "source-link-match") {
+    if (
+      !supported ||
+      msg.url !== location.href ||
+      msg.conversation !== adapterFor().identity()
+    )
+      return Promise.resolve({
+        ok: false,
+        reason: "The page changed. Preview again.",
+      });
+    let root = document.body,
+      source;
+    if (msg.destination === "document") {
+      const roots = adapter
+        .documentRoots()
+        .filter(
+          (r) =>
+            !r.closest('[hidden], [aria-hidden="true"]') && adapter.source(r),
+        );
+      if (roots.length !== 1)
+        return Promise.resolve({
+          ok: false,
+          reason: "Open exactly one supported file preview, then try again.",
+        });
+      root = roots[0];
+      source = adapter.source(root);
+    } else if (msg.destination !== "conversation") {
+      return Promise.resolve({ ok: false, reason: "Choose a source." });
+    }
+    const exclude = source ? "" : adapter.previewSelector;
+    const index = textIndex(root, exclude);
+    // Linking is an explicit source choice, but identical quotes must still be
+    // unique. Legacy context may contain adjacent conversation/UI text.
+    const match = contextMatch(index.text, { exact: msg.anchor?.exact });
+    if (match.status !== "matched")
+      return Promise.resolve({
+        ok: false,
+        reason:
+          match.status === "ambiguous"
+            ? "This quote occurs more than once in that source. Glint cannot safely link it."
+            : "The quote was not found in that source. Open the original file or load the passage.",
+      });
+    return Promise.resolve({
+      ok: true,
+      document: recoveryDocument,
+      scope: source ? "document" : "conversation",
+      ...(source ? { source } : {}),
+      anchor: createAnchor(root, rangeFromMatch(root, index, match), exclude),
+    });
+  }
   if (msg.type === "recovery-preview") {
     if (
       !supported ||
@@ -624,7 +792,7 @@ onMessage((msg) => {
         reason:
           "The page changed or does not support highlighting. Preview again.",
       });
-    const index = textIndex(document.body);
+    const index = textIndex(document.body, adapter.previewSelector);
     return Promise.resolve({
       ok: true,
       document: recoveryDocument,
@@ -648,6 +816,7 @@ onMessage((msg) => {
       title: document.title,
       supported,
       recoveryStatuses: Object.fromEntries(recoveryStatuses),
+      sourceStatuses: Object.fromEntries(sourceStatuses),
     });
   if (msg.type === "scroll")
     return (async () => {
@@ -657,11 +826,17 @@ onMessage((msg) => {
         return {
           ok: false,
           reason:
-            fallbackStatuses.get(msg.id) === "ambiguous"
-              ? "Multiple passages match this highlight. Glint cannot safely choose one."
-              : fallbackStatuses.get(msg.id) === "context-changed"
-                ? "The saved text is present, but its surrounding text does not match. Glint cannot safely place this highlight."
-                : "No matching passage was found in the loaded content. The message may be unloaded, or its text or structure may have changed.",
+            sourceStatuses.get(msg.id) === "needs-source"
+              ? "This older highlight has no recorded source. Choose its source in Edit highlight."
+              : sourceStatuses.get(msg.id) === "closed"
+                ? "Open the original file preview to restore this highlight."
+                : sourceStatuses.has(msg.id)
+                  ? "The original file is open, but the passage is missing, changed or ambiguous."
+                  : fallbackStatuses.get(msg.id) === "ambiguous"
+                    ? "Multiple passages match this highlight. Glint cannot safely choose one."
+                    : fallbackStatuses.get(msg.id) === "context-changed"
+                      ? "The saved text is present, but its surrounding text does not match. Glint cannot safely place this highlight."
+                      : "No matching passage was found in the loaded content. The message may be unloaded, or its text or structure may have changed.",
         };
       range.startContainer.parentElement.scrollIntoView({
         behavior: "smooth",

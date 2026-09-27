@@ -1,0 +1,447 @@
+// Installed-extension tests in a disposable Firefox/Zen profile. Uses a local TLS fixture and openssl.
+import assert from "node:assert/strict";
+import { spawn, execFileSync } from "node:child_process";
+import { mkdtemp, mkdir, writeFile, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import net from "node:net";
+import { createServer } from "node:http";
+import { createServer as createTLS } from "node:https";
+const work = await mkdtemp(join(tmpdir(), "glint-firefox-restoration-"));
+const children = [];
+const server = createServer((req, res) => {
+  res.setHeader("Content-Type", "text/html");
+  res.end(
+    "<!doctype html><title>Restoration fixture</title><p>Hello world. A saved passage.</p>",
+  );
+});
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+const sourceURL = `http://127.0.0.1:${server.address().port}/`;
+const certificate = join(work, "cert.pem"),
+  privateKey = join(work, "key.pem");
+execFileSync(
+  "openssl",
+  [
+    "req",
+    "-x509",
+    "-newkey",
+    "rsa:2048",
+    "-nodes",
+    "-keyout",
+    privateKey,
+    "-out",
+    certificate,
+    "-days",
+    "1",
+    "-subj",
+    "/CN=chatgpt.com",
+  ],
+  { stdio: "ignore" },
+);
+const fileKey = "chatgpt-file:firefox-files:message-a:2:notes.md";
+const panelHTML = `<aside data-app-shell-focus-area="right-panel"><div role="tabpanel" data-tab-id="${fileKey}"><p>Before. A quoted passage. After.</p></div></aside>`;
+const fixtureHTML = `<!doctype html><title>File fixture</title><div data-chatgpt-search-message-ids="user"><p>Before. A quoted passage. After.</p></div>${panelHTML}`;
+const fileServer = createTLS(
+  { key: await readFile(privateKey), cert: await readFile(certificate) },
+  (req, res) => {
+    res.setHeader("Content-Type", "text/html");
+    res.end(fixtureHTML);
+  },
+);
+await new Promise((r) => fileServer.listen(0, "127.0.0.1", r));
+const fileURL = `https://chatgpt.com:${fileServer.address().port}/c/firefox-files`;
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(fn) {
+  let last;
+  const deadline = Date.now() + 20000;
+  for (let i = 0; i < 120 && Date.now() < deadline; i++) {
+    try {
+      const value = await fn();
+      if (value) return value;
+    } catch (error) {
+      last = error;
+    }
+    await wait(100);
+  }
+  throw last || new Error("Browser test timed out");
+}
+function launch(exe, args, options = {}) {
+  const child = spawn(exe, args, options);
+  children.push(child);
+  let stderr = "";
+  child.stderr?.on("data", (chunk) => {
+    stderr = (stderr + chunk).slice(-4000);
+  });
+  child.on("error", (error) => console.error(error.message));
+  child.on("exit", (code) => {
+    if (code) console.error(`Browser exited ${code}: ${stderr}`);
+  });
+  return child;
+}
+async function firefox(extension) {
+  const profile = join(work, "zen-profile");
+  await mkdir(profile);
+  const probe = net.createServer();
+  await new Promise((r) => probe.listen(0, "127.0.0.1", r));
+  const port = probe.address().port;
+  await new Promise((r) => probe.close(r));
+  const prefs = {
+    "marionette.port": port,
+    "network.dns.localDomains": "chatgpt.com",
+    "network.proxy.type": 0,
+    "network.stricttransportsecurity.preloadlist": false,
+    "dom.security.https_only_mode": false,
+    "dom.security.https_first": false,
+    "browser.shell.checkDefaultBrowser": false,
+    "browser.startup.homepage_override.mstone": "ignore",
+    "datareporting.policy.dataSubmissionEnabled": false,
+    "toolkit.telemetry.enabled": false,
+    "browser.tabs.warnOnClose": false,
+  };
+  await writeFile(
+    join(profile, "user.js"),
+    Object.entries(prefs)
+      .map(([k, v]) => `user_pref(${JSON.stringify(k)}, ${JSON.stringify(v)});`)
+      .join("\n"),
+  );
+  const child = launch(
+    process.argv[2] || "/Applications/Zen.app/Contents/MacOS/zen",
+    [
+      "--headless",
+      "--no-remote",
+      "--profile",
+      profile,
+      "--marionette",
+      "--remote-allow-system-access",
+      "about:blank",
+    ],
+    { stdio: ["ignore", "ignore", "pipe"] },
+  );
+  const socket = await until(
+    () =>
+      new Promise((resolve, reject) => {
+        const s = net.connect(port, "127.0.0.1", () => resolve(s));
+        s.once("error", reject);
+      }),
+  );
+  let buffer = Buffer.alloc(0),
+    seq = 0;
+  const pending = new Map();
+  socket.on("data", (chunk) => {
+    buffer = Buffer.concat([buffer, chunk]);
+    while (true) {
+      const colon = buffer.indexOf(58);
+      if (colon < 0) break;
+      const length = Number(buffer.subarray(0, colon));
+      if (buffer.length < colon + 1 + length) break;
+      const msg = JSON.parse(buffer.subarray(colon + 1, colon + 1 + length));
+      buffer = buffer.subarray(colon + 1 + length);
+      if (!Array.isArray(msg)) continue;
+      const p = pending.get(msg[1]);
+      if (p) {
+        pending.delete(msg[1]);
+        clearTimeout(p.timer);
+        msg[2]
+          ? p.reject(new Error(JSON.stringify(msg[2])))
+          : p.resolve(msg[3]);
+      }
+    }
+  });
+  socket.on("error", () => {});
+  function command(name, params = {}) {
+    return new Promise((resolve, reject) => {
+      const id = ++seq,
+        payload = JSON.stringify([0, id, name, params]);
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`Marionette timeout: ${name}`));
+      }, 20000);
+      pending.set(id, { resolve, reject, timer });
+      socket.write(`${Buffer.byteLength(payload)}:${payload}`);
+    });
+  }
+  const session = await command("WebDriver:NewSession", {
+    acceptInsecureCerts: true,
+  });
+  console.log(
+    `Firefox/Zen ${session.capabilities.browserVersion}; fixture certificate override: ${session.capabilities.acceptInsecureCerts}`,
+  );
+  await command("Addon:Install", { path: extension, temporary: true });
+  await command("Marionette:SetContext", { value: "chrome" });
+  const uuid = (
+    await command("WebDriver:ExecuteScript", {
+      script:
+        'return WebExtensionPolicy.getByID("persistent-highlighter@local").mozExtensionHostname;',
+      args: [],
+      sandbox: "default",
+    })
+  ).value;
+  await command("Marionette:SetContext", { value: "content" });
+  await command("WebDriver:Navigate", {
+    url: `moz-extension://${uuid}/transfer.html`,
+  });
+  async function evaluate(expression) {
+    const result = await command("WebDriver:ExecuteAsyncScript", {
+      script: `const done=arguments[arguments.length-1]; Promise.resolve(${expression}).then(value=>done({value}),error=>done({error:String(error)}));`,
+      args: [],
+      sandbox: null,
+      scriptTimeout: 18000,
+    });
+    const value = result.value;
+    if (value.error) throw new Error(value.error);
+    return value.value;
+  }
+  return {
+    command,
+    child,
+    evaluate,
+    send: (msg) =>
+      evaluate(`browser.runtime.sendMessage(${JSON.stringify(msg)})`),
+    close() {
+      socket.destroy();
+      child.kill();
+    },
+  };
+}
+
+let zen;
+try {
+  zen = await firefox(resolve("dist"));
+  const control = (await zen.command("WebDriver:GetWindowHandle")).value;
+  const source = (await zen.command("WebDriver:NewWindow", { type: "tab" }))
+    .handle;
+  const switchTo = (handle) =>
+    zen.command("WebDriver:SwitchToWindow", { handle });
+  await switchTo(source);
+  await zen.command("WebDriver:Navigate", { url: sourceURL });
+  await zen.evaluate(
+    `(()=>{const r=document.createRange();r.selectNodeContents(document.querySelector('p'));getSelection().removeAllRanges();getSelection().addRange(r);})()`,
+  );
+  await switchTo(control);
+  const tab = await zen.evaluate(
+    `(async()=> (await browser.tabs.query({})).find(t=>t.url===${JSON.stringify(sourceURL)}).id)()`,
+  );
+  const toPage = (msg) =>
+    zen.evaluate(`browser.tabs.sendMessage(${tab},${JSON.stringify(msg)})`);
+  await until(async () => {
+    try {
+      return await toPage({ type: "context" });
+    } catch {
+      return false;
+    }
+  });
+  await toPage({ type: "highlight" });
+  const backup = await until(async () => {
+    const r = await zen.send({ type: "export" });
+    return r.backup?.annotations.length ? r.backup : false;
+  });
+  const original = backup.annotations[0];
+  assert.equal(original.anchor.exact, "Hello world. A saved passage.");
+  assert.equal(
+    (
+      await zen.send({
+        type: "delete",
+        conversation: original.conversation,
+        id: original.id,
+      })
+    ).ok,
+    true,
+  );
+  const saved = {
+    ...original,
+    id: "legacy-message",
+    scope: "message",
+    messageId: "missing-id",
+    color: "teal",
+    anchor: {
+      exact: "A saved passage.",
+      prefix: "Hello\n\nworld. ",
+      suffix: "",
+      start: 999,
+      end: 1015,
+    },
+  };
+  assert.equal(
+    (
+      await zen.send({
+        type: "save",
+        conversation: saved.conversation,
+        annotation: saved,
+      })
+    ).ok,
+    true,
+  );
+  assert.equal((await toPage({ type: "scroll", id: saved.id })).ok, true);
+  await switchTo(source);
+  assert.equal(
+    await zen.evaluate(
+      `getComputedStyle(document.querySelector('p'),'::highlight(ph-teal)').backgroundColor`,
+    ),
+    "rgb(0, 189, 176)",
+  );
+  await zen.command("WebDriver:Refresh");
+  await switchTo(control);
+  await until(async () => {
+    try {
+      return (await toPage({ type: "scroll", id: saved.id })).ok;
+    } catch {
+      return false;
+    }
+  });
+  await switchTo(source);
+  await zen.evaluate(
+    `document.body.append(document.querySelector('p').cloneNode(true))`,
+  );
+  await switchTo(control);
+  assert.match(
+    (await toPage({ type: "scroll", id: saved.id })).reason,
+    /Multiple passages/,
+  );
+  await switchTo(source);
+  await zen.evaluate(`document.querySelectorAll('p')[1].remove()`);
+  await switchTo(control);
+  assert.equal((await toPage({ type: "scroll", id: saved.id })).ok, true);
+  assert.equal(
+    (
+      await zen.send({
+        type: "update",
+        conversation: saved.conversation,
+        id: saved.id,
+        color: "blue",
+        note: "Firefox verified",
+      })
+    ).ok,
+    true,
+  );
+  assert.equal((await toPage({ type: "scroll", id: saved.id })).ok, true);
+  const updated = (await zen.send({ type: "export" })).backup.annotations[0];
+  assert.equal(updated.color, "blue");
+  assert.equal(updated.note, "Firefox verified");
+  assert.deepEqual(updated.anchor, saved.anchor);
+  assert.equal(updated.messageId, saved.messageId);
+  assert.equal(
+    (
+      await zen.send({
+        type: "delete",
+        conversation: saved.conversation,
+        id: saved.id,
+      })
+    ).ok,
+    true,
+  );
+  assert.equal((await toPage({ type: "scroll", id: saved.id })).ok, false);
+  console.log(
+    "PASS: Firefox installed highlighting, missing-ID restoration, teal styling, reload, ambiguity, recolour/note, unchanged anchors and deletion.",
+  );
+
+  await switchTo(source);
+  await zen.command("WebDriver:Navigate", { url: fileURL });
+  await switchTo(control);
+  await until(async () => {
+    try {
+      return (
+        (await toPage({ type: "context" })).conversation ===
+        "chatgpt:conversation:firefox-files"
+      );
+    } catch {
+      return false;
+    }
+  });
+  await switchTo(source);
+  await zen.evaluate(
+    `(()=>{const r=document.createRange(); const n=document.querySelector('[role="tabpanel"] p').firstChild;r.setStart(n,8);r.setEnd(n,24);getSelection().removeAllRanges();getSelection().addRange(r);})()`,
+  );
+  await switchTo(control);
+  await toPage({ type: "highlight" });
+  const documentRow = await until(async () =>
+    (await zen.send({ type: "export" })).backup.annotations.find(
+      (a) => a.scope === "document",
+    ),
+  );
+  assert.equal(documentRow.source.key, fileKey);
+  assert.equal((await toPage({ type: "scroll", id: documentRow.id })).ok, true);
+  await switchTo(source);
+  await zen.evaluate(`document.querySelector('aside').remove()`);
+  await switchTo(control);
+  await until(
+    async () =>
+      (await toPage({ type: "context" })).sourceStatuses[documentRow.id] ===
+      "closed",
+  );
+  assert.equal(
+    (await toPage({ type: "scroll", id: documentRow.id })).ok,
+    false,
+  );
+  await switchTo(source);
+  await zen.evaluate(
+    `document.body.insertAdjacentHTML('beforeend',${JSON.stringify(panelHTML.replace("message-a", "message-b"))})`,
+  );
+  await switchTo(control);
+  assert.equal(
+    (await toPage({ type: "scroll", id: documentRow.id })).ok,
+    false,
+  );
+  await switchTo(source);
+  await zen.command("WebDriver:Refresh");
+  await switchTo(control);
+  await until(async () => {
+    try {
+      return (await toPage({ type: "scroll", id: documentRow.id })).ok;
+    } catch {
+      return false;
+    }
+  });
+  const pdfKey = fileKey.replace("2:notes.md", "3:notes.pdf");
+  await switchTo(source);
+  await zen.evaluate(
+    `(()=>{const p=document.querySelector('[role="tabpanel"]');p.dataset.tabId=${JSON.stringify(pdfKey)};p.innerHTML='<div class="page"><canvas></canvas><div class="textLayer"><span>Before. A quoted passage. After.</span></div></div>';const n=p.querySelector('span').firstChild;const r=document.createRange();r.setStart(n,8);r.setEnd(n,24);getSelection().removeAllRanges();getSelection().addRange(r);})()`,
+  );
+  await switchTo(control);
+  await toPage({ type: "highlight" });
+  const pdfRow = await until(async () =>
+    (await zen.send({ type: "export" })).backup.annotations.find(
+      (a) => a.source?.key === pdfKey,
+    ),
+  );
+  assert.equal((await toPage({ type: "scroll", id: pdfRow.id })).ok, true);
+  assert.equal(
+    (await toPage({ type: "scroll", id: documentRow.id })).ok,
+    false,
+  );
+  await switchTo(source);
+  assert.equal(
+    await zen.evaluate(
+      `getComputedStyle(document.querySelector('.textLayer span'),'::highlight(ph-yellow)').color`,
+    ),
+    "rgba(0, 0, 0, 0)",
+  );
+  await zen.evaluate(`document.querySelector('aside').remove()`);
+  await switchTo(control);
+  assert.equal((await toPage({ type: "scroll", id: pdfRow.id })).ok, false);
+  const exported = (await zen.send({ type: "export" })).backup;
+  assert.equal(exported.version, 3);
+  assert.equal(
+    exported.annotations.find((a) => a.id === documentRow.id).source.key,
+    fileKey,
+  );
+  for (const row of [documentRow, pdfRow])
+    assert.equal(
+      (
+        await zen.send({
+          type: "delete",
+          conversation: row.conversation,
+          id: row.id,
+        })
+      ).ok,
+      true,
+    );
+  console.log(
+    "PASS: installed Firefox Markdown/PDF source isolation, same-quote copies, same-name files, reload, PDF transparency and version 3 export.",
+  );
+  console.log("Isolated profile:", work);
+} finally {
+  zen?.close();
+  for (const child of children) child.kill();
+  server.close();
+  fileServer.close();
+}

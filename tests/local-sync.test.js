@@ -484,3 +484,96 @@ test(
     assert.equal(b.data["annotations:web:https://example.com/"].length, 2);
   },
 );
+
+test(
+  "document identities survive sync, edits and deletion; older clients cannot read or mutate the upgraded database",
+  { skip: !nativeTest },
+  async () => {
+    const f = await fixture(),
+      a = client(f.call),
+      b = client(f.call);
+    const conversation = "chatgpt:conversation:documents";
+    const key = `annotations:${conversation}`;
+    const documentRow = {
+      ...row("document", "Original file note", conversation),
+      provider: "chatgpt",
+      scope: "document",
+      url: "https://chatgpt.com/c/documents",
+      source: {
+        kind: "chatgpt-file",
+        key: "chatgpt-file:documents:message:2:notes.md",
+        name: "notes.md",
+      },
+    };
+    await a.connect();
+    await b.connect();
+    await a.save([documentRow], conversation);
+    await a.sync.run();
+    await b.sync.run();
+    assert.equal((await a.sync.status()).error, "");
+    assert.deepEqual(b.data[key][0].source, documentRow.source);
+    await b.save(
+      [{ ...b.data[key][0], note: "Edited note", color: "teal" }],
+      conversation,
+    );
+    await b.sync.run();
+    await a.sync.run();
+    assert.equal(a.data[key][0].note, "Edited note");
+    assert.deepEqual(a.data[key][0].source, documentRow.source);
+    const old = await f.call({
+      client: "old",
+      cursor: 0,
+      operations: [{ op: "old-write", kind: "seed", row: row("old"), base: 0 }],
+    });
+    assert.equal(old.ok, false);
+    assert.match(old.error, /Update Glint/);
+    assert.equal((await f.call({ command: "conflicts" })).ok, false);
+    const modern = await f.call({
+      annotationSchema: 3,
+      client: "audit",
+      cursor: 0,
+      operations: [],
+    });
+    assert.equal(modern.ok, true);
+    assert.ok(!modern.changes.some((change) => change.row.id === "old"));
+    await a.save([], conversation);
+    await a.sync.run();
+    await b.sync.run();
+    assert.equal(b.data[key].length, 0);
+  },
+);
+
+test("older helper rejection keeps source-bound highlights and outgoing work local with an update instruction", async () => {
+  const a = client(async (message) =>
+    message.operations?.length
+      ? { ok: false, protocol: 1, error: "Invalid or oversized highlight" }
+      : {
+          ok: true,
+          protocol: 1,
+          database: "old-helper",
+          ack: [],
+          cursor: 0,
+          changes: [],
+          conflictCount: 0,
+          more: false,
+        },
+  );
+  await a.connect();
+  const conversation = "chatgpt:conversation:documents";
+  const documentRow = {
+    ...row("file", "", conversation),
+    provider: "chatgpt",
+    scope: "document",
+    url: "https://chatgpt.com/c/documents",
+    source: {
+      kind: "chatgpt-file",
+      key: "chatgpt-file:documents:message:2:notes.md",
+      name: "notes.md",
+    },
+  };
+  await a.save([documentRow], conversation);
+  await a.sync.run();
+  assert.match((await a.sync.status()).error, /Update Glint for Mac/);
+  assert.equal((await a.sync.status()).pending, 1);
+  assert.deepEqual(a.data[`annotations:${conversation}`][0], documentRow);
+});

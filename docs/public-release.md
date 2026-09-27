@@ -1,6 +1,6 @@
-# Preparing Glint 0.5.0 for public distribution
+# Preparing Glint 0.6.0 for public distribution
 
-The 0.5.0 source implements a Mac setup app, standard browser registrations, actionable connection errors and automatic continuation of pending merges while the sync page is visible. The current artifacts are previews. They are not a signed/notarized public release and have not been uploaded to an extension store.
+The 0.6.0 source includes a Mac setup app, standard browser registrations, actionable connection errors and automatic continuation of pending merges while the sync page is visible. The current artifacts are previews. They are not a signed/notarized public release and have not been uploaded to an extension store.
 
 ## Store identities and download destination
 
@@ -31,7 +31,7 @@ node scripts/build-native.js --public --universal
 node scripts/package-native.js --public
 ```
 
-The native build targets macOS 11+ and creates arm64 and x86_64 executables. Packaging checks both architectures, signs the helper and app with hardened runtime and secure timestamps, submits the app to Apple's notary service, staples the ticket, and verifies it using `stapler` and Gatekeeper. Failure prevents the final public archive from being written. The final public filename is `glint-0.5.0-macos-universal.zip`; unsigned preview packaging uses `-preview.zip`.
+The native build targets macOS 11+ and creates arm64 and x86_64 executables. Packaging checks both architectures, signs the helper and app with hardened runtime and secure timestamps, submits the app to Apple's notary service, staples the ticket, and verifies it using `stapler` and Gatekeeper. Failure prevents the final public archive from being written. The final public filename is `glint-0.6.0-macos-universal.zip`; unsigned preview packaging uses `-preview.zip`.
 
 These commands do not publish a release, upload extensions to their stores or sign the Firefox XPI. Apple notarization uploads the Mac app to Apple when explicitly run with the configured signing environment. Validate the hosted download before publishing the extension that links to it.
 
@@ -41,7 +41,7 @@ Preview builds use `npm run package` and `npm run package:native`. The resulting
 
 The browser catalog is `native/browsers.json`. Setup writes per-user registrations for all listed standard locations, including browsers installed afterward. Firefox and Zen share the Mozilla registration. Additional browser channels/custom user-data directories require explicit future support; the app does not scan private browser preferences or guess extension identities.
 
-Every setup run validates old registrations and configuration, atomically replaces the helper and registrations, preserves existing authorization entries and keeps the database/configuration intact. The protocol and database schema remain version 1, compatible with 0.4.0. Opening a new Glint for Mac download and running setup updates the installed helper. There is no background app updater or daemon in this release.
+Every setup run validates old registrations and configuration, atomically replaces the helper and registrations, preserves existing authorization entries and keeps the database/configuration intact. The wire protocol remains version 1. Glint 0.6.0 adds annotation schema 3; sharing document/conversation-scoped records advances the database compatibility marker to schema 2 and requires all connected browsers and the helper to be updated. Older helpers/clients refuse these records rather than discard their source. Existing schema-1 databases are accepted until this upgrade is needed. Opening a new Glint for Mac download and running setup updates the installed helper. There is no background app updater or daemon in this release.
 
 `glint-local://setup` only opens the setup window. It carries no extension ID, filesystem path, database command or automatic installation action. Unknown URLs are ignored. The user initiates all setup writes from the app; each browser separately grants native messaging permission and connects. The app must have been opened once so macOS can register its URL handler. A missing app cannot be installed by the extension itself.
 

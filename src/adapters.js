@@ -1,6 +1,20 @@
+import { FILE_PANELS, CHATGPT_PREVIEWS, fileSource } from "./sources.js";
+
 export class GenericAdapter {
   name = "web";
   selector = "";
+  get previewSelector() {
+    return "";
+  }
+  documentRoot() {
+    return null;
+  }
+  documentRoots() {
+    return [];
+  }
+  source() {
+    return null;
+  }
   identity(url = location.href) {
     const u = new URL(url);
     u.hash = "";
@@ -60,7 +74,44 @@ export function stableConversationIdentity(url) {
 
 export class ChatGPTAdapter extends GenericAdapter {
   name = "chatgpt";
-  selector = "[data-message-id]";
+  selector =
+    "[data-message-id], [data-chatgpt-selection-message-id], [data-chatgpt-search-message-ids]";
+  get previewSelector() {
+    return this.name === "chatgpt" ? CHATGPT_PREVIEWS : "";
+  }
+  documentRoot(node) {
+    const el = node?.nodeType === 1 ? node : node?.parentElement;
+    return this.name === "chatgpt" ? el?.closest(FILE_PANELS) || null : null;
+  }
+  documentRoots() {
+    return this.name === "chatgpt"
+      ? [...document.querySelectorAll(FILE_PANELS)]
+      : [];
+  }
+  source(root) {
+    return this.name === "chatgpt"
+      ? fileSource(root?.getAttribute("data-tab-id"), this.identity())
+      : null;
+  }
+  root(node) {
+    return this.documentRoot(node) || super.root(node);
+  }
+  messageId(root) {
+    if (this.source(root)) return null;
+    if (this.name !== "chatgpt") return super.messageId(root);
+    const explicit =
+      root.getAttribute("data-message-id") ||
+      root.getAttribute("data-chatgpt-selection-message-id");
+    if (explicit) return explicit;
+    const ids = [
+      ...new Set(
+        (root.getAttribute("data-chatgpt-search-message-ids") || "")
+          .split(/\s+/)
+          .filter(Boolean),
+      ),
+    ];
+    return ids.length === 1 ? ids[0] : null;
+  }
   identity(url = location.href) {
     const parsed = new URL(url);
     return (
