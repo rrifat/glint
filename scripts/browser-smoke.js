@@ -188,40 +188,80 @@ try {
     source,
     `(() => { const range = document.createRange(); range.selectNodeContents(document.querySelector('p')); getSelection().removeAllRanges(); getSelection().addRange(range); })()`,
   );
+  if (process.env.GLINT_SEARCH_ONLY === "1") {
+    await toPage({ type: "highlight" });
+    const saved = await until(async () => {
+      const backup = (await send({ type: "export" })).backup;
+      return backup.annotations?.[0] || false;
+    });
+    const note = "The total is the sum of these amounts.";
+    assert.equal(
+      (await send({
+        type: "update",
+        conversation: saved.conversation,
+        id: saved.id,
+        note,
+      })).ok,
+      true,
+    );
+    const sidebar = await page(`chrome-extension://${id}/sidebar.html`);
+    await command(
+      "Emulation.setDeviceMetricsOverride",
+      { width: 400, height: 900, deviceScaleFactor: 1, mobile: false },
+      sidebar,
+    );
+    const search = async (query) => {
+      await evaluate(
+        sidebar,
+        `(() => { const input = document.querySelector('#highlight-search'); input.value = ${JSON.stringify(query)}; input.dispatchEvent(new Event('input', { bubbles: true })); })()`,
+      );
+      await until(() =>
+        evaluate(
+          sidebar,
+          `document.querySelectorAll('.search-result').length === 1 && document.querySelector('.search-result-note')?.textContent === ${JSON.stringify(note)}`,
+        ),
+      );
+    };
+    await search("Total sum of");
+    await search("totl smu");
+    assert.equal(
+      await evaluate(sidebar, `document.querySelector('.search-result-match')?.textContent`),
+      "Close spelling match",
+    );
+    const screenshot = await command("Page.captureScreenshot", {}, sidebar);
+    await writeFile(join(work, "search-fuzzy.png"), Buffer.from(screenshot.data, "base64"));
+    console.log("PASS: installed Chromium sidebar phrase and typo-tolerant search.");
+    console.log(`Isolated test profile and screenshot: ${work}`);
+  } else {
   // Drag the real installed toolbox through its closed shadow root using CDP.
   await evaluate(
     source,
     `document.querySelector('p').dispatchEvent(new MouseEvent('mouseup', {bubbles:true}))`,
   );
   await command("DOM.enable", {}, source);
-  const { nodes: paletteNodes } = await command(
-    "DOM.getFlattenedDocument",
-    { depth: -1, pierce: true },
-    source,
-  );
-  const handleNode = paletteNodes.find((n) =>
-    n.attributes?.includes("drag-handle"),
-  );
-  assert.ok(handleNode, "Toolbox has a move handle");
-  const { frameTree } = await command("Page.getFrameTree", {}, source);
-  const { executionContextId } = await command(
-    "Page.createIsolatedWorld",
-    {
-      frameId: frameTree.frame.id,
-      worldName: "glint-toolbox-smoke",
-    },
-    source,
-  );
-  const { object: handleObject } = await command(
-    "DOM.resolveNode",
-    { nodeId: handleNode.nodeId, executionContextId },
-    source,
-  );
   async function toolbox(fn) {
+    const { nodes } = await command(
+      "DOM.getFlattenedDocument",
+      { depth: -1, pierce: true },
+      source,
+    );
+    const handleNode = nodes.find((n) => n.attributes?.includes("drag-handle"));
+    assert.ok(handleNode, "Toolbox has a move handle");
+    const { frameTree } = await command("Page.getFrameTree", {}, source);
+    const { executionContextId } = await command(
+      "Page.createIsolatedWorld",
+      { frameId: frameTree.frame.id, worldName: "glint-toolbox-smoke" },
+      source,
+    );
+    const { object } = await command(
+      "DOM.resolveNode",
+      { nodeId: handleNode.nodeId, executionContextId },
+      source,
+    );
     const result = await command(
       "Runtime.callFunctionOn",
       {
-        objectId: handleObject.objectId,
+        objectId: object.objectId,
         functionDeclaration: fn,
         returnByValue: true,
       },
@@ -539,6 +579,46 @@ try {
       sidebar,
       `document.querySelector('.page-title')?.textContent === 'Glint smoke test'`,
     ),
+  );
+  await evaluate(
+    sidebar,
+    `(() => { const input = document.querySelector('#highlight-search'); input.value = 'Original note'; input.dispatchEvent(new Event('input', { bubbles: true })); })()`,
+  );
+  await until(() =>
+    evaluate(
+      sidebar,
+      `document.querySelectorAll('.search-result').length === 1 && document.querySelector('.search-result-note')?.textContent === 'Original note'`,
+    ),
+  );
+  await command(
+    "Emulation.setDeviceMetricsOverride",
+    { width: 400, height: 900, deviceScaleFactor: 1, mobile: false },
+    sidebar,
+  );
+  const searchScreenshot = await command("Page.captureScreenshot", {}, sidebar);
+  await writeFile(
+    join(work, "search.png"),
+    Buffer.from(searchScreenshot.data, "base64"),
+  );
+  await command(
+    "Emulation.setEmulatedMedia",
+    { features: [{ name: "prefers-color-scheme", value: "dark" }] },
+    sidebar,
+  );
+  const darkSearchScreenshot = await command("Page.captureScreenshot", {}, sidebar);
+  await writeFile(
+    join(work, "search-dark.png"),
+    Buffer.from(darkSearchScreenshot.data, "base64"),
+  );
+  await command(
+    "Emulation.setEmulatedMedia",
+    { features: [{ name: "prefers-color-scheme", value: "light" }] },
+    sidebar,
+  );
+  await evaluate(sidebar, `document.querySelector('.search-clear').click()`);
+  assert.equal(
+    await evaluate(sidebar, `document.querySelector('.current').hidden`),
+    false,
   );
   await evaluate(sidebar, `document.querySelector('.recovery').open = true`);
   await until(() =>
@@ -881,6 +961,7 @@ try {
     "PASS: installed ChatGPT Markdown/PDF source isolation, close/switch/reload, transparent PDF text, version 3 backup and sidebar legacy source confirmation.",
   );
   console.log(`Isolated test profile and generated exports: ${work}`);
+  }
 } finally {
   child.kill();
   server.close();

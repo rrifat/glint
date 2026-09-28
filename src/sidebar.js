@@ -7,6 +7,7 @@ import {
 import { element, reconcile, website, makeList } from "./sidebar-ui.js";
 import { browser } from "./browser.js";
 import { makeRecovery } from "./recovery-ui.js";
+import { makeSearch } from "./sidebar-search.js";
 import { SYNC_KEY } from "./local-sync.js";
 
 const app = document.getElementById("app");
@@ -84,6 +85,14 @@ const library = element("details", { className: "library" });
 const librarySummary = element("summary", { text: "Saved websites" });
 const libraryBody = element("div");
 library.append(librarySummary, libraryBody);
+const search = makeSearch({
+  browser,
+  jump,
+  onActive(active) {
+    current.hidden = active;
+    library.hidden = active;
+  },
+});
 const sites = new Map();
 const conversations = new Map();
 let summaries = [];
@@ -155,6 +164,7 @@ if (browser.runtime.getURL)
   void browser.runtime.sendMessage({ type: "sync-now" }).catch(showError);
 content.append(
   notice,
+  search.node,
   current,
   library,
   recovery.node,
@@ -384,6 +394,7 @@ async function change(annotation, patch, type = "update") {
       );
     if (type === "delete") drafts.delete(annotation.id);
     await refresh();
+    search.refresh();
     return true;
   } catch (error) {
     showError(error);
@@ -417,7 +428,20 @@ async function sourceLink(annotation, destination, preview) {
 async function jump(annotation) {
   try {
     if (annotation.conversation !== state.conversation) {
-      await browser.tabs.create({ url: annotation.url });
+      const opened = await browser.runtime.sendMessage({
+        type: "open-highlight",
+        conversation: annotation.conversation,
+        id: annotation.id,
+      });
+      if (opened === undefined) {
+        await browser.tabs.create({ url: annotation.url });
+        if (!isPopup)
+          showError("Page opened. Reload Glint to enable automatic passage jumps.");
+        return;
+      }
+      if (!opened?.ok || !opened.jumped)
+        showError(opened?.reason || opened?.error || "The page opened, but the passage could not be found.");
+      else if (isPopup) window.close();
       return;
     }
     const result = await browser.tabs.sendMessage(state.tabId, {
@@ -429,8 +453,8 @@ async function jump(annotation) {
         result?.reason || "Passage is not loaded or its text has changed.",
       );
     else if (isPopup) window.close();
-  } catch {
-    showError("Reload the page and try again.");
+  } catch (error) {
+    showError(error.message || "Reload the page and try again.");
   }
 }
 browser.tabs.onActivated.addListener(scheduleRefresh);
@@ -458,5 +482,7 @@ browser.storage.onChanged.addListener((changes, area) => {
       ))
   )
     void refreshLibrary();
+  if (search.active() && Object.keys(changes).some((key) => key.startsWith("annotations:")))
+    search.refresh();
 });
 void refresh();

@@ -23,6 +23,76 @@ const syncUI = (sender) =>
   ["sidebar.html", "sync.html"].some(
     (file) => sender?.url?.split("?")[0] === browser.runtime.getURL(file),
   );
+async function librarySummaries() {
+  const existing = (await browser.storage.local.get(LIBRARY_KEY))[LIBRARY_KEY];
+  if (existing) return existing;
+  const data = await browser.storage.local.get(null);
+  const summaries = Object.entries(data)
+    .filter(([key]) => key.startsWith("annotations:"))
+    .map(([key, rows]) => summarize(key.slice("annotations:".length), rows))
+    .filter(Boolean);
+  await browser.storage.local.set({ [LIBRARY_KEY]: summaries });
+  return summaries;
+}
+async function openSavedHighlight(msg, sender) {
+  if (!syncUI(sender)) throw new Error("Open saved highlights from Glint.");
+  if (typeof msg.conversation !== "string" || typeof msg.id !== "string")
+    throw new Error("Invalid highlight.");
+  const row = await serial(async () => {
+    await ensureIdentityMigration(browser.storage.local);
+    return (await readConversation(msg.conversation)).find((item) => item.id === msg.id);
+  });
+  if (!row) throw new Error("This highlight no longer exists.");
+  if (!/^https?:\/\//.test(row.url)) throw new Error("The saved page URL is unavailable.");
+  const tab = await browser.tabs.create({ url: row.url });
+  return new Promise((resolve) => {
+    let done = false;
+    let checking = false;
+    let attempts = 0;
+    let retryTimer;
+    const finish = (result) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timeout);
+      clearTimeout(retryTimer);
+      browser.tabs.onUpdated.removeListener(onUpdated);
+      browser.tabs.onRemoved.removeListener(onRemoved);
+      resolve(result);
+    };
+    const attempt = async () => {
+      if (done || checking) return;
+      checking = true;
+      attempts++;
+      try {
+        const result = await browser.tabs.sendMessage(tab.id, {
+          type: "scroll",
+          id: row.id,
+          notify: true,
+        });
+        if (result) finish({ jumped: !!result.ok, reason: result.reason });
+      } catch {
+        // The content script may not be ready until the page finishes loading.
+      } finally {
+        checking = false;
+        if (!done && attempts < 4)
+          retryTimer = setTimeout(() => void attempt(), 250 * attempts);
+      }
+    };
+    const onUpdated = (id, info) => {
+      if (id === tab.id && info.status === "complete") void attempt();
+    };
+    const onRemoved = (id) => {
+      if (id === tab.id) finish({ jumped: false, reason: "The page was closed." });
+    };
+    const timeout = setTimeout(
+      () => finish({ jumped: false, reason: "The page did not finish loading in time." }),
+      20000,
+    );
+    browser.tabs.onUpdated.addListener(onUpdated);
+    browser.tabs.onRemoved.addListener(onRemoved);
+    void attempt();
+  });
+}
 onMessage((msg, sender) => {
   if (msg?.type?.startsWith("sync-")) {
     if (!syncUI(sender))
@@ -54,6 +124,7 @@ onMessage((msg, sender) => {
       "delete",
       "load",
       "library",
+      "open-highlight",
       "export",
       "import",
       "recovery-preview",
@@ -63,6 +134,8 @@ onMessage((msg, sender) => {
     ].includes(msg?.type)
   )
     return;
+  if (msg.type === "open-highlight")
+    return openSavedHighlight(msg, sender).then((result) => ({ ok: true, ...result }));
   const task = serial(async () => {
     await ensureIdentityMigration(browser.storage.local);
     if (msg.type === "delete-saved-color") {
@@ -148,18 +221,7 @@ onMessage((msg, sender) => {
       return { added: merge.added, skipped: merge.skipped };
     }
     if (msg.type === "library") {
-      const existing = (await browser.storage.local.get(LIBRARY_KEY))[
-        LIBRARY_KEY
-      ];
-      if (existing) return { summaries: existing };
-      // One-time, on-demand migration; original annotation records stay intact.
-      const data = await browser.storage.local.get(null);
-      const summaries = Object.entries(data)
-        .filter(([key]) => key.startsWith("annotations:"))
-        .map(([key, rows]) => summarize(key.slice("annotations:".length), rows))
-        .filter(Boolean);
-      await browser.storage.local.set({ [LIBRARY_KEY]: summaries });
-      return { summaries };
+      return { summaries: await librarySummaries() };
     }
     if (typeof msg.conversation !== "string")
       throw new Error("Missing conversation");

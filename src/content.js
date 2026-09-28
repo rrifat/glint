@@ -919,10 +919,8 @@ onMessage((msg) => {
     return (async () => {
       await reload();
       const range = ranges.get(msg.id);
-      if (!range)
-        return {
-          ok: false,
-          reason:
+      if (!range) {
+        const reason =
             sourceStatuses.get(msg.id) === "needs-source"
               ? "This older highlight has no recorded source. Choose its source in Edit highlight."
               : sourceStatuses.get(msg.id) === "closed"
@@ -933,8 +931,10 @@ onMessage((msg) => {
                     ? "Multiple passages match this highlight. Glint cannot safely choose one."
                     : fallbackStatuses.get(msg.id) === "context-changed"
                       ? "The saved text is present, but its surrounding text does not match. Glint cannot safely place this highlight."
-                      : "No matching passage was found in the loaded content. The message may be unloaded, or its text or structure may have changed.",
-        };
+                      : "No matching passage was found in the loaded content. The message may be unloaded, or its text or structure may have changed.";
+        if (msg.notify) notify(reason);
+        return { ok: false, reason };
+      }
       range.startContainer.parentElement.scrollIntoView({
         behavior: "smooth",
         block: "center",
