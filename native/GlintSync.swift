@@ -91,7 +91,7 @@ final class Database {
             try run(
                 "INSERT OR IGNORE INTO meta VALUES ('schema','1'),('seq','0'),('database',?)",
                 [UUID().uuidString])
-            guard ["1", "2"].contains(try scalar("SELECT value FROM meta WHERE key='schema'"))
+            guard ["1", "2", "3"].contains(try scalar("SELECT value FROM meta WHERE key='schema'"))
             else {
                 try fail("Unsupported database version")
             }
@@ -99,6 +99,8 @@ final class Database {
                 "CREATE TABLE IF NOT EXISTS records (key TEXT PRIMARY KEY, row TEXT NOT NULL, rev INTEGER NOT NULL, deleted INTEGER NOT NULL, note_rev INTEGER NOT NULL, color_rev INTEGER NOT NULL, note_writer TEXT NOT NULL, color_writer TEXT NOT NULL)"
             )
             try run("CREATE INDEX IF NOT EXISTS records_revision ON records(rev)")
+            try run("CREATE TABLE IF NOT EXISTS palette_colors (color TEXT PRIMARY KEY, rev INTEGER NOT NULL, deleted INTEGER NOT NULL)")
+            try run("CREATE INDEX IF NOT EXISTS palette_revision ON palette_colors(rev)")
             try run(
                 "CREATE TABLE IF NOT EXISTS applied (id TEXT PRIMARY KEY, digest TEXT NOT NULL)")
             try run(
@@ -157,6 +159,29 @@ final class Database {
     func apply(_ op: [String: Any], client: String) throws {
         let id = try string(op, "op")
         let kind = try string(op, "kind")
+        if ["palette-seed", "palette-add", "palette-delete"].contains(kind) {
+            guard let color = op["color"] as? String,
+                color.range(of: "^#[0-9a-f]{6}$", options: .regularExpression) != nil
+            else { try fail("Invalid saved custom colour") }
+            let digest = SHA256.hash(data: Data((client + (try json(op))).utf8)).map {
+                String(format: "%02x", $0)
+            }.joined()
+            if let previous = try query("SELECT digest FROM applied WHERE id=?", [id]).first {
+                guard previous["digest"] == digest else {
+                    try fail("Operation ID reused with different data")
+                }
+                return
+            }
+            let existing = try query("SELECT rev FROM palette_colors WHERE color=?", [color]).first
+            if kind != "palette-seed" || existing == nil {
+                let rev = try next()
+                try run("INSERT OR REPLACE INTO palette_colors VALUES(?,?,?)", [
+                    color, String(rev), kind == "palette-delete" ? "1" : "0",
+                ])
+            }
+            try run("INSERT INTO applied VALUES(?,?)", [id, digest])
+            return
+        }
         guard ["seed", "edit", "delete"].contains(kind), let incoming = op["row"] as? [String: Any],
             let base = op["base"] as? Int, base >= 0
         else { try fail("Invalid operation") }
@@ -241,18 +266,23 @@ final class Database {
         }
         let command = request["command"] as? String ?? "exchange"
         let sourceCapable = (request["annotationSchema"] as? Int ?? 2) >= 3
+        let paletteCapable = (request["paletteSchema"] as? Int ?? 0) >= 1
         if command == "conflicts" {
             try run("BEGIN")
-            let sourceDatabase = try scalar("SELECT value FROM meta WHERE key='schema'") == "2"
-            if !sourceCapable && sourceDatabase {
+            let schema = try scalar("SELECT value FROM meta WHERE key='schema'")
+            if !sourceCapable && schema != "1" {
                 try fail(
                     "Update Glint in this browser: shared highlights require annotation schema 3")
+            }
+            if !paletteCapable && schema == "3" {
+                try fail("Update Glint in this browser to sync saved custom colours")
             }
             let after = request["after"] as? Int ?? 0
             let rows = try query(
                 "SELECT * FROM conflicts WHERE seq>? ORDER BY seq LIMIT 5", [String(after)])
             let result: [String: Any] = [
-                "ok": true, "protocol": 1, "annotationSchema": 3, "database": identity,
+                "ok": true, "protocol": 1, "annotationSchema": 3,
+                "paletteSchema": 1, "database": identity,
                 "conflicts": try rows.map { r in
                     [
                         "seq": Int(r["seq"]!)!, "id": r["id"]!, "reason": r["reason"]!,
@@ -274,10 +304,14 @@ final class Database {
                 guard let row = op["row"] as? [String: Any] else { return false }
                 return ["document", "conversation"].contains(row["scope"] as? String ?? "")
             }
-            let sourceDatabase = try scalar("SELECT value FROM meta WHERE key='schema'") == "2"
-            if !sourceCapable && (hasSources || sourceDatabase) {
+            let schema = try scalar("SELECT value FROM meta WHERE key='schema'")
+            if !sourceCapable && (hasSources || schema != "1") {
                 try fail(
                     "Update Glint in this browser: shared highlights require annotation schema 3")
+            }
+            let hasPalette = ops.contains { ["palette-seed", "palette-add", "palette-delete"].contains($0["kind"] as? String ?? "") }
+            if !paletteCapable && (hasPalette || schema == "3") {
+                try fail("Update Glint in this browser to sync saved custom colours")
             }
             guard cursor <= Int(try scalar("SELECT value FROM meta WHERE key='seq'"))! else {
                 try fail("Shared database revision moved backwards; restore requires review")
@@ -285,24 +319,30 @@ final class Database {
             for op in ops { try apply(op, client: client) }
             // The tables remain compatible, but an old helper must refuse this
             // database rather than serve source-bound records to an old client.
-            if hasSources { try run("UPDATE meta SET value='2' WHERE key='schema'") }
+            if hasPalette { try run("UPDATE meta SET value='3' WHERE key='schema'") }
+            else if hasSources && schema == "1" { try run("UPDATE meta SET value='2' WHERE key='schema'") }
             let changes = try query(
-                "SELECT row,rev,deleted FROM records WHERE rev>? ORDER BY rev LIMIT 5",
-                [String(cursor)])
+                "SELECT kind,row,rev,deleted FROM (SELECT 'annotation' AS kind,row,rev,deleted FROM records WHERE rev>? UNION ALL SELECT 'palette' AS kind,color AS row,rev,deleted FROM palette_colors WHERE rev>?) ORDER BY rev LIMIT 5",
+                [String(cursor), String(cursor)])
             let last = changes.last.flatMap { Int($0["rev"]!) } ?? cursor
             let more =
                 try scalar(
-                    "SELECT COUNT(*) FROM (SELECT 1 FROM records WHERE rev>? LIMIT 1)",
-                    [String(last)]) != "0"
+                    "SELECT COUNT(*) FROM (SELECT rev FROM records WHERE rev>? UNION ALL SELECT rev FROM palette_colors WHERE rev>? LIMIT 1)",
+                    [String(last), String(last)]) != "0"
             let count = Int(try scalar("SELECT COUNT(*) FROM conflicts"))!
             let result: [String: Any] = [
-                "ok": true, "protocol": 1, "annotationSchema": 3, "database": identity,
+                "ok": true, "protocol": 1, "annotationSchema": 3,
+                "paletteSchema": 1, "database": identity,
                 "ack": ops.map { $0["op"]! }, "cursor": last, "more": more, "conflictCount": count,
-                "changes": try changes.map {
+                "changes": try changes.filter { $0["kind"] == "annotation" }.map {
                     [
                         "row": try object($0["row"]!), "rev": Int($0["rev"]!)!,
                         "deleted": $0["deleted"] == "1",
                     ] as [String: Any]
+                },
+                "paletteChanges": changes.filter { $0["kind"] == "palette" }.map {
+                    ["color": $0["row"]!, "rev": Int($0["rev"]!)!,
+                     "deleted": $0["deleted"] == "1"] as [String: Any]
                 },
             ]
             // Check serialization before committing so oversized responses are never acknowledged.

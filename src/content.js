@@ -1,5 +1,9 @@
 import { createPdfLayerTracker } from "./pdf-layers.js";
-import { loadSavedColors, deleteSavedColor } from "./saved-colors.js";
+import {
+  SAVED_COLORS_KEY,
+  loadSavedColors,
+  deleteSavedColor,
+} from "./saved-colors.js";
 import { adapterFor } from "./adapters.js";
 import { browser, onMessage } from "./browser.js";
 import {
@@ -41,24 +45,29 @@ host.dataset.phUi = "";
 const shadow = host.attachShadow({ mode: "closed" });
 shadow.innerHTML = `<style>
 :host{all:initial}
-.palette{--surface:#fff;--subtle:#f5f6f8;--ink:#252b36;--muted:#626b79;--line:#e2e5eb;--focus:#5269b2;--danger:#a03339;position:fixed;z-index:2147483647;width:296px;max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);overflow:auto;padding:14px;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:14px;box-shadow:0 12px 36px #17203324,0 2px 6px #1720330d;font:13px/1.4 system-ui;box-sizing:border-box;color-scheme:light}
-button,input{font:inherit;box-sizing:border-box}button{cursor:pointer}button:focus-visible,input:focus-visible{outline:2px solid var(--focus);outline-offset:3px}
-.palette-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;gap:8px}
-.caption{font-size:11px;font-weight:600;color:var(--muted);margin-bottom:8px}.palette-header .caption{margin:0;font-size:12px;color:var(--ink)}
-.drag-handle{display:flex;align-items:center;gap:4px;touch-action:none;user-select:none;cursor:grab;background:transparent;border:0;border-radius:6px;color:var(--muted);padding:4px 6px;font-size:11px;line-height:16px}.drag-handle svg{width:12px;height:16px;pointer-events:none}.drag-handle:hover,.drag-handle[data-dragging]{background:var(--subtle);color:var(--ink)}.drag-handle[data-dragging]{cursor:grabbing}
-.swatches{display:flex;gap:5px;flex-wrap:wrap;padding:2px}
-.swatch{flex:none;width:28px;height:28px;border:1px solid #0002;border-radius:50%;background:var(--swatch);box-shadow:inset 0 0 0 1px #ffffff26;display:grid;place-items:center;padding:0;color:var(--ink)}
-.swatch[aria-pressed=true]{outline:2px solid var(--muted);outline-offset:2px}.swatch[aria-pressed=true]::after{content:'✓';font-weight:bold;font-size:16px}.swatch:hover{box-shadow:0 0 0 3px var(--subtle),inset 0 0 0 1px #0002}.swatch:focus-visible{outline-color:var(--focus)}
-.custom-toggle{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:12px;border:1px solid var(--line);border-radius:8px;background:var(--subtle);padding:8px 10px;color:inherit;width:100%;text-align:left;font-size:12px}.custom-toggle::after{content:'';width:6px;height:6px;border-right:1.5px solid var(--muted);border-bottom:1.5px solid var(--muted);transform:rotate(45deg);margin:0 2px 3px 0}.custom-toggle[aria-expanded=true]::after{transform:rotate(225deg);margin-top:5px}.custom-toggle:hover{border-color:var(--muted)}
-.custom{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:10px}.custom input[type=color]{width:32px;height:32px;padding:3px;border:1px solid var(--line);border-radius:6px;background:var(--surface)}.custom input[type=text]{width:94px;min-width:0;height:32px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink);font:12px/1.4 ui-monospace,monospace}.apply{height:32px;background:#344968;color:white;border:0;border-radius:6px;padding:6px 9px;font-size:12px;font-weight:600}.apply:hover{background:#263952}
-.remove{display:flex;align-items:center;justify-content:center;gap:7px;width:100%;margin-top:12px;padding:10px 4px 2px;border:0;border-top:1px solid var(--line);background:none;color:var(--danger);font-size:12px}.remove:hover{text-decoration:underline;text-underline-offset:3px}.remove svg{width:15px;height:15px;flex:none;display:block}
-.status{position:fixed;bottom:20px;left:20px;background:#20252d;color:white;padding:12px;border-radius:8px;font:14px system-ui;z-index:2147483647}[hidden]{display:none!important}
-@media(prefers-color-scheme:dark){.palette{--surface:#252930;--subtle:#30353e;--ink:#eef0f4;--muted:#b4bcc9;--line:#444b57;--focus:#a4b7ff;--danger:#ffa7ad;color-scheme:dark;box-shadow:0 12px 36px #0005,0 2px 6px #0003}.apply{background:#bed0f2;color:#202d43}.apply:hover{background:#d0ddf6}}
-</style><div class="palette" role="group" aria-label="Highlight controls" hidden><div class="palette-header"><div class="caption">Highlight colour</div><button type="button" class="drag-handle" aria-label="Move highlight toolbox" title="Drag to move, or focus and use arrow keys"><svg viewBox="0 0 12 16" fill="currentColor" aria-hidden="true"><circle cx="4" cy="4" r="1"/><circle cx="8" cy="4" r="1"/><circle cx="4" cy="8" r="1"/><circle cx="8" cy="8" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="8" cy="12" r="1"/></svg><span>Move</span></button></div><div class="swatches" role="group" aria-label="Preset colours"></div><button class="custom-toggle" aria-expanded="false">Custom colour…</button><div class="custom" hidden><input type="color" value="#ffe082" aria-label="Custom colour picker"><input type="text" value="#ffe082" aria-label="Custom colour hex code" spellcheck="false" maxlength="7"><button class="apply">Apply</button></div></div><div class="status" role="status" hidden></div>`;
+.palette{--surface:#202630;--raised:#303947;--ink:#f4f7fb;--muted:#b7c2d0;--line:#465263;--focus:#a8c8ff;--danger:#ff9a9e;position:fixed;z-index:2147483647;width:max-content;max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);overflow:auto;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:11px;box-shadow:0 16px 40px #0d15234d,0 3px 10px #0d152326;font:12px/1.4 system-ui;box-sizing:border-box;color-scheme:dark}
+button,input{font:inherit;box-sizing:border-box}button{cursor:pointer}button:focus-visible,input:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.toolbar{display:flex;align-items:center;gap:5px;padding:6px;min-height:44px}
+.divider{width:1px;height:22px;background:var(--line);flex:none;margin:0 2px}
+.drag-handle,.custom-toggle,.remove{display:grid;place-items:center;flex:none;width:32px;height:32px;padding:0;border:0;border-radius:7px;background:transparent;color:var(--muted)}.custom-toggle{position:relative}
+.drag-handle{touch-action:none;user-select:none;cursor:grab}.drag-handle svg{width:13px;height:18px;pointer-events:none}.drag-handle:hover,.drag-handle[data-dragging],.custom-toggle:hover,.custom-toggle[aria-expanded=true],.remove:hover{background:var(--raised);color:var(--ink)}.drag-handle[data-dragging]{cursor:grabbing}
+.swatches{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.toolbar .swatches{flex-wrap:nowrap;gap:5px}
+.swatch{flex:none;width:29px;height:29px;border:1px solid #0005;border-radius:50%;background:var(--swatch);box-shadow:inset 0 1px 1px #fff6,0 1px 2px #0004;display:grid;place-items:center;padding:0;color:var(--swatch-ink)}
+.swatch[aria-pressed=true]{box-shadow:inset 0 0 0 2px var(--ink),0 1px 2px #0004}.swatch[aria-pressed=true]::after{content:'✓';font-weight:800;font-size:15px}.swatch:hover{box-shadow:0 0 0 3px var(--raised),inset 0 1px 1px #fff6}.swatch[aria-pressed=true]:hover{box-shadow:0 0 0 3px var(--raised),inset 0 0 0 2px var(--ink)}.swatch:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.custom-toggle svg,.remove svg{width:18px;height:18px;pointer-events:none}.custom-toggle[data-active=true]::after{content:'';position:absolute;right:3px;bottom:3px;width:5px;height:5px;border-radius:50%;background:var(--focus)}.remove{color:var(--danger)}.remove:hover{color:var(--danger)}
+.palette-details{border-top:1px solid var(--line);padding:12px 13px 13px}.caption{font-size:10px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin:0 0 9px}.extra-swatches{margin-bottom:12px}
+.saved-section{border-top:1px solid var(--line);padding-top:11px;margin-bottom:13px}.saved-swatches{max-height:112px;overflow-y:auto;gap:8px}.saved-colour{display:flex;align-items:center;gap:4px}.delete-saved-colour{display:grid;place-items:center;flex:none;width:24px;height:28px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--muted);font-size:18px;line-height:1}.delete-saved-colour:hover{background:var(--raised);color:var(--danger)}
+.custom{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.custom input[type=color]{width:32px;height:32px;padding:3px;border:1px solid var(--line);border-radius:6px;background:var(--raised)}.custom input[type=text]{width:82px;min-width:0;height:32px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--raised);color:var(--ink);font:12px/1.4 ui-monospace,monospace}.apply{height:32px;background:#d9e7ff;color:#182538;border:0;border-radius:6px;padding:6px 9px;font-size:11px;font-weight:700}.apply:hover{background:#edf4ff}
+.status{position:fixed;bottom:20px;left:20px;background:#202630;color:white;padding:12px;border-radius:8px;font:14px system-ui;z-index:2147483647}[hidden]{display:none!important}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+@media(prefers-color-scheme:dark){.palette{--surface:#252d38;--raised:#374251;--line:#546173;box-shadow:0 18px 44px #0009,0 3px 10px #0006}}
+@media(max-width:300px){.toolbar{flex-wrap:wrap}.toolbar .swatches{flex:1}.divider{display:none}}
+</style><div class="palette" role="group" aria-label="Highlight controls" hidden><div class="toolbar"><button type="button" class="drag-handle" aria-label="Move highlight toolbox" title="Drag to move, or focus and use arrow keys"><svg viewBox="0 0 12 16" fill="currentColor" aria-hidden="true"><circle cx="4" cy="4" r="1"/><circle cx="8" cy="4" r="1"/><circle cx="4" cy="8" r="1"/><circle cx="8" cy="8" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="8" cy="12" r="1"/></svg></button><span class="divider" aria-hidden="true"></span><div class="swatches" role="group" aria-label="Common highlight colours"></div><span class="divider" aria-hidden="true"></span><button type="button" class="custom-toggle" aria-label="More highlight colours" title="More colours" aria-expanded="false"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></button></div><div class="palette-details" hidden><div class="caption">More colours</div><div class="swatches extra-swatches" role="group" aria-label="Additional highlight colours"></div><div class="caption custom-caption">Custom colour</div><div class="custom"><input type="color" value="#ffe082" aria-label="Custom colour picker"><input type="text" value="#ffe082" aria-label="Custom colour hex code" spellcheck="false" maxlength="7"><button class="apply">Apply</button></div></div></div><div class="status" role="status" hidden></div>`;
 document.documentElement.append(host);
 const palette = shadow.querySelector(".palette");
 const status = shadow.querySelector(".status");
 const custom = shadow.querySelector(".custom");
+const paletteDetails = shadow.querySelector(".palette-details");
 const picker = custom.querySelector("[type=color]");
 const hex = custom.querySelector("[type=text]");
 const customToggle = shadow.querySelector(".custom-toggle");
@@ -74,29 +83,29 @@ function swatch(color) {
   button.className = "swatch";
   button.dataset.color = color;
   button.style.setProperty("--swatch", colorValue(color));
-  button.style.setProperty("--ink", textColor(color));
+  button.style.setProperty("--swatch-ink", textColor(color));
   button.title = `Highlight ${color}`;
   button.setAttribute("aria-label", button.title);
   button.addEventListener("mousedown", (event) => event.preventDefault());
   button.addEventListener("click", () => void save(color));
   return button;
 }
-COLORS.forEach((color) =>
-  shadow.querySelector(".swatches").append(swatch(color)),
-);
+const commonColors = ["yellow", "blue", "green", "pink"];
+for (const color of commonColors)
+  shadow.querySelector(".toolbar .swatches").append(swatch(color));
+for (const color of COLORS.filter((color) => !commonColors.includes(color)))
+  shadow.querySelector(".extra-swatches").append(swatch(color));
 const savedSection = document.createElement("div");
+savedSection.className = "saved-section";
 savedSection.hidden = true;
-savedSection.style.marginTop = "10px";
 const savedCaption = document.createElement("div");
 savedCaption.className = "caption";
 savedCaption.textContent = "Saved custom colours";
 const savedSwatches = document.createElement("div");
-savedSwatches.className = "swatches";
-savedSwatches.style.maxHeight = "112px";
-savedSwatches.style.overflowY = "auto";
+savedSwatches.className = "swatches saved-swatches";
 savedSwatches.setAttribute("aria-label", "Saved custom colours");
 savedSection.append(savedCaption, savedSwatches);
-customToggle.before(savedSection);
+shadow.querySelector(".custom-caption").before(savedSection);
 let savedRequest = 0;
 async function refreshSavedColors() {
   const request = ++savedRequest;
@@ -116,13 +125,12 @@ async function refreshSavedColors() {
           String(active.size === 1 && active.has(color)),
         );
         const entry = document.createElement("span");
-        entry.style.cssText = "display:flex;align-items:center;gap:2px";
+        entry.className = "saved-colour";
         const remove = document.createElement("button");
+        remove.className = "delete-saved-colour";
         remove.textContent = "×";
         remove.title = `Delete saved colour ${color}`;
         remove.setAttribute("aria-label", remove.title);
-        remove.style.cssText =
-          "background:none;border:0;padding:5px;color:inherit";
         remove.addEventListener("mousedown", (event) => event.preventDefault());
         remove.addEventListener("click", async () => {
           remove.disabled = true;
@@ -234,10 +242,11 @@ dragHandle.addEventListener("keydown", (event) => {
 });
 addEventListener("resize", positionPalette);
 customToggle.addEventListener("click", () => {
-  custom.hidden = !custom.hidden;
-  customToggle.setAttribute("aria-expanded", String(!custom.hidden));
+  paletteDetails.hidden = !paletteDetails.hidden;
+  customToggle.setAttribute("aria-expanded", String(!paletteDetails.hidden));
   positionPalette();
-  if (!custom.hidden) hex.focus();
+  if (paletteDetails.hidden && paletteDetails.contains(shadow.activeElement))
+    customToggle.focus();
 });
 picker.addEventListener("input", () => {
   hex.value = picker.value;
@@ -263,19 +272,24 @@ hex.addEventListener("keydown", (event) => {
 const removeButton = document.createElement("button");
 removeButton.className = "remove";
 removeButton.innerHTML =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg><span>Remove highlight</span>';
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg><span class="sr-only">Remove highlight</span>';
 removeButton.title = "Remove highlight";
 removeButton.setAttribute("aria-label", "Remove highlight");
 removeButton.hidden = true;
 removeButton.addEventListener("mousedown", (event) => event.preventDefault());
 removeButton.addEventListener("click", () => void editHighlights("delete"));
-palette.append(removeButton);
+shadow.querySelector(".toolbar").append(removeButton);
 function showPalette(rect) {
   removeButton.hidden = !editingIds.length;
   removeButton.querySelector("span").textContent =
     editingIds.length > 1
       ? `Remove ${editingIds.length} highlights`
       : "Remove highlight";
+  removeButton.setAttribute(
+    "aria-label",
+    removeButton.querySelector("span").textContent,
+  );
+  removeButton.title = removeButton.querySelector("span").textContent;
   const colors = new Set(
     annotations.filter((a) => editingIds.includes(a.id)).map((a) => a.color),
   );
@@ -284,11 +298,19 @@ function showPalette(rect) {
       "aria-pressed",
       String(colors.size === 1 && colors.has(button.dataset.color)),
     );
+  const chosen = colors.size === 1 ? [...colors][0] : null;
+  customToggle.dataset.active = String(
+    chosen !== null && !commonColors.includes(chosen),
+  );
+  customToggle.title =
+    chosen && !commonColors.includes(chosen)
+      ? `More colours · ${chosen} selected`
+      : "More colours";
   if (colors.size === 1) {
     picker.value = colorValue([...colors][0]);
     hex.value = picker.value;
   }
-  custom.hidden = true;
+  paletteDetails.hidden = true;
   customToggle.setAttribute("aria-expanded", "false");
   paletteConversation = conversation;
   paletteRect = rect;
@@ -500,7 +522,7 @@ document.addEventListener(
   true,
 );
 addEventListener("blur", () => {
-  if (custom.hidden && document.activeElement !== host) dismissPalette();
+  if (paletteDetails.hidden) dismissPalette();
 });
 async function save(color = "yellow") {
   if (!isColor(color)) return;
@@ -825,7 +847,9 @@ observer.observe(document.body, {
   ],
 });
 browser.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && changes[keyFor(conversation)]) void reload();
+  if (area !== "local") return;
+  if (changes[keyFor(conversation)]) void reload();
+  if (changes[SAVED_COLORS_KEY] && !palette.hidden) void refreshSavedColors();
 });
 onMessage((msg) => {
   if (msg.type === "source-link-match") {
@@ -921,17 +945,17 @@ onMessage((msg) => {
       const range = ranges.get(msg.id);
       if (!range) {
         const reason =
-            sourceStatuses.get(msg.id) === "needs-source"
-              ? "This older highlight has no recorded source. Choose its source in Edit highlight."
-              : sourceStatuses.get(msg.id) === "closed"
-                ? "Open the original file preview to restore this highlight."
-                : sourceStatuses.has(msg.id)
-                  ? "The original file is open, but the passage is missing, changed or ambiguous."
-                  : fallbackStatuses.get(msg.id) === "ambiguous"
-                    ? "Multiple passages match this highlight. Glint cannot safely choose one."
-                    : fallbackStatuses.get(msg.id) === "context-changed"
-                      ? "The saved text is present, but its surrounding text does not match. Glint cannot safely place this highlight."
-                      : "No matching passage was found in the loaded content. The message may be unloaded, or its text or structure may have changed.";
+          sourceStatuses.get(msg.id) === "needs-source"
+            ? "This older highlight has no recorded source. Choose its source in Edit highlight."
+            : sourceStatuses.get(msg.id) === "closed"
+              ? "Open the original file preview to restore this highlight."
+              : sourceStatuses.has(msg.id)
+                ? "The original file is open, but the passage is missing, changed or ambiguous."
+                : fallbackStatuses.get(msg.id) === "ambiguous"
+                  ? "Multiple passages match this highlight. Glint cannot safely choose one."
+                  : fallbackStatuses.get(msg.id) === "context-changed"
+                    ? "The saved text is present, but its surrounding text does not match. Glint cannot safely place this highlight."
+                    : "No matching passage was found in the loaded content. The message may be unloaded, or its text or structure may have changed.";
         if (msg.notify) notify(reason);
         return { ok: false, reason };
       }

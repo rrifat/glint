@@ -5,6 +5,7 @@ import { mkdtemp, copyFile, writeFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createLocalSync, SYNC_KEY } from "../src/local-sync.js";
+import { SAVED_COLORS_KEY } from "../src/saved-colors.js";
 const binary = resolve("build/native/glint-sync");
 const nativeTest = process.platform === "darwin";
 const row = (
@@ -577,3 +578,99 @@ test("older helper rejection keeps source-bound highlights and outgoing work loc
   assert.equal((await a.sync.status()).pending, 1);
   assert.deepEqual(a.data[`annotations:${conversation}`][0], documentRow);
 });
+
+test(
+  "saved custom colours merge across browsers, survive highlight deletion, and propagate removal",
+  { skip: !nativeTest },
+  async () => {
+    const f = await fixture();
+    const zen = client(f.call, { [SAVED_COLORS_KEY]: ["#ffb3b3"] });
+    const helium = client(f.call, { [SAVED_COLORS_KEY]: ["#b6e8c6"] });
+    await zen.connect();
+    await helium.connect();
+    await zen.sync.run();
+    await helium.sync.run();
+    await zen.sync.run();
+    assert.deepEqual(
+      new Set(zen.data[SAVED_COLORS_KEY]),
+      new Set(["#ffb3b3", "#b6e8c6"]),
+    );
+    assert.deepEqual(
+      new Set(helium.data[SAVED_COLORS_KEY]),
+      new Set(["#ffb3b3", "#b6e8c6"]),
+    );
+    await zen.serial(() =>
+      zen.sync.commit({
+        [SAVED_COLORS_KEY]: ["#ffb3b3", "#b6e8c6", "#123456"],
+      }),
+    );
+    await zen.sync.run();
+    await helium.sync.run();
+    assert.ok(helium.data[SAVED_COLORS_KEY].includes("#123456"));
+    await helium.serial(() =>
+      helium.sync.commit({ [SAVED_COLORS_KEY]: ["#b6e8c6", "#123456"] }),
+    );
+    await helium.sync.run();
+    await zen.sync.run();
+    assert.ok(!zen.data[SAVED_COLORS_KEY].includes("#ffb3b3"));
+    const late = client(f.call, { [SAVED_COLORS_KEY]: ["#ffb3b3"] });
+    await late.connect();
+    await late.sync.run();
+    assert.ok(
+      !late.data[SAVED_COLORS_KEY].includes("#ffb3b3"),
+      "old seed does not revive a deleted colour",
+    );
+    const old = await f.call({ client: "old", cursor: 0, operations: [] });
+    assert.equal(
+      old.ok,
+      false,
+      "an old extension cannot silently skip palette revisions",
+    );
+  },
+);
+
+test("saved custom colours stay pending when an older helper lacks palette support", async () => {
+  const a = client(
+    async (message) =>
+      message.operations.length
+        ? { ok: false, protocol: 1, error: "Invalid operation" }
+        : {
+            ok: true,
+            protocol: 1,
+            database: "old-helper",
+            ack: [],
+            cursor: 0,
+            changes: [],
+            conflictCount: 0,
+            more: false,
+          },
+    { [SAVED_COLORS_KEY]: ["#123456"] },
+  );
+  await a.connect();
+  await a.sync.run();
+  assert.match(
+    (await a.sync.status()).error,
+    /Update Glint for Mac to sync saved custom colours/,
+  );
+  assert.equal((await a.sync.status()).pending, 1);
+  assert.deepEqual(a.data[SAVED_COLORS_KEY], ["#123456"]);
+});
+
+test(
+  "older profiles discover custom colours without loading the entire library at once",
+  { skip: !nativeTest },
+  async () => {
+    const f = await fixture();
+    const conversation = "web:https://example.com/";
+    const source = client(f.call, {
+      [`annotations:${conversation}`]: [{ ...row(), color: "#aabbcc" }],
+    });
+    const target = client(f.call);
+    await source.connect();
+    await target.connect();
+    await source.sync.run();
+    await target.sync.run();
+    assert.deepEqual(source.data[SAVED_COLORS_KEY], ["#aabbcc"]);
+    assert.deepEqual(target.data[SAVED_COLORS_KEY], ["#aabbcc"]);
+  },
+);

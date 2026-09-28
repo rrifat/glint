@@ -9,6 +9,7 @@ import { browser } from "./browser.js";
 import { makeRecovery } from "./recovery-ui.js";
 import { makeSearch } from "./sidebar-search.js";
 import { SYNC_KEY } from "./local-sync.js";
+import { SAVED_COLORS_KEY } from "./saved-colors.js";
 
 const app = document.getElementById("app");
 const isPopup = location.search === "?popup";
@@ -436,11 +437,17 @@ async function jump(annotation) {
       if (opened === undefined) {
         await browser.tabs.create({ url: annotation.url });
         if (!isPopup)
-          showError("Page opened. Reload Glint to enable automatic passage jumps.");
+          showError(
+            "Page opened. Reload Glint to enable automatic passage jumps.",
+          );
         return;
       }
       if (!opened?.ok || !opened.jumped)
-        showError(opened?.reason || opened?.error || "The page opened, but the passage could not be found.");
+        showError(
+          opened?.reason ||
+            opened?.error ||
+            "The page opened, but the passage could not be found.",
+        );
       else if (isPopup) window.close();
       return;
     }
@@ -473,6 +480,7 @@ browser.tabs.onUpdated.addListener((tabId, info) => {
 browser.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
   if (changes[SYNC_KEY]) renderSync(changes[SYNC_KEY].newValue);
+  if (changes[SAVED_COLORS_KEY]) scheduleRefresh();
   if (changes[keyFor(state.conversation)]) scheduleRefresh();
   else if (
     library.open &&
@@ -482,7 +490,10 @@ browser.storage.onChanged.addListener((changes, area) => {
       ))
   )
     void refreshLibrary();
-  if (search.active() && Object.keys(changes).some((key) => key.startsWith("annotations:")))
+  if (
+    search.active() &&
+    Object.keys(changes).some((key) => key.startsWith("annotations:"))
+  )
     search.refresh();
 });
 void refresh();

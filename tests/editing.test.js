@@ -102,7 +102,23 @@ test("select, recolour and remove on the page without creating duplicates", asyn
     assert.equal(w.CSS.highlights.get("ph-blue").size, 1);
     // Custom colours update the existing annotation and register a safe dynamic rule.
     select();
-    ui.querySelector(".custom-toggle").click();
+    const moreColours = ui.querySelector(".custom-toggle");
+    assert.equal(ui.querySelectorAll(".toolbar .swatch").length, 4);
+    assert.equal(ui.querySelectorAll(".extra-swatches .swatch").length, 4);
+    assert.equal(ui.querySelector(".palette-details").hidden, true);
+    moreColours.focus();
+    moreColours.click();
+    assert.equal(moreColours.getAttribute("aria-expanded"), "true");
+    assert.equal(ui.querySelector(".palette-details").hidden, false);
+    assert.equal(ui.activeElement, moreColours);
+    assert.equal(
+      ui.querySelector(".saved-section").nextElementSibling,
+      ui.querySelector(".custom-caption"),
+    );
+    assert.equal(
+      ui.querySelector(".custom-caption").nextElementSibling,
+      ui.querySelector(".custom"),
+    );
     const hex = ui.querySelector('[aria-label="Custom colour hex code"]');
     hex.value = "#bad";
     ui.querySelector(".apply").click();
@@ -125,6 +141,10 @@ test("select, recolour and remove on the page without creating duplicates", asyn
       w.document.querySelector("style[data-ph-ui]").textContent,
       /^::highlight\(ph-custom-123456\)\{background-color:#123456;color:#ffffff;\}/,
     );
+    select();
+    w.dispatchEvent(new w.Event("blur"));
+    assert.equal(ui.querySelector(".palette").hidden, true);
+    w.getSelection().removeAllRanges();
     // A click on an existing highlight exposes removal, even with no selection.
     w.document.querySelector("p").dispatchEvent(
       new w.MouseEvent("mouseup", {

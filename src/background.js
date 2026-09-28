@@ -40,10 +40,13 @@ async function openSavedHighlight(msg, sender) {
     throw new Error("Invalid highlight.");
   const row = await serial(async () => {
     await ensureIdentityMigration(browser.storage.local);
-    return (await readConversation(msg.conversation)).find((item) => item.id === msg.id);
+    return (await readConversation(msg.conversation)).find(
+      (item) => item.id === msg.id,
+    );
   });
   if (!row) throw new Error("This highlight no longer exists.");
-  if (!/^https?:\/\//.test(row.url)) throw new Error("The saved page URL is unavailable.");
+  if (!/^https?:\/\//.test(row.url))
+    throw new Error("The saved page URL is unavailable.");
   const tab = await browser.tabs.create({ url: row.url });
   return new Promise((resolve) => {
     let done = false;
@@ -82,10 +85,15 @@ async function openSavedHighlight(msg, sender) {
       if (id === tab.id && info.status === "complete") void attempt();
     };
     const onRemoved = (id) => {
-      if (id === tab.id) finish({ jumped: false, reason: "The page was closed." });
+      if (id === tab.id)
+        finish({ jumped: false, reason: "The page was closed." });
     };
     const timeout = setTimeout(
-      () => finish({ jumped: false, reason: "The page did not finish loading in time." }),
+      () =>
+        finish({
+          jumped: false,
+          reason: "The page did not finish loading in time.",
+        }),
       20000,
     );
     browser.tabs.onUpdated.addListener(onUpdated);
@@ -135,14 +143,17 @@ onMessage((msg, sender) => {
   )
     return;
   if (msg.type === "open-highlight")
-    return openSavedHighlight(msg, sender).then((result) => ({ ok: true, ...result }));
+    return openSavedHighlight(msg, sender).then((result) => ({
+      ok: true,
+      ...result,
+    }));
   const task = serial(async () => {
     await ensureIdentityMigration(browser.storage.local);
     if (msg.type === "delete-saved-color") {
       const [color] = customColors([msg.color]);
       if (!color) throw new Error("Invalid custom colour");
       const colors = await readSavedColors(browser.storage.local);
-      await browser.storage.local.set({
+      await sync.commit({
         [SAVED_COLORS_KEY]: colors.filter((saved) => saved !== color),
       });
       return;
@@ -153,7 +164,7 @@ onMessage((msg, sender) => {
         SAVED_COLORS_KEY
       ];
       if (!Array.isArray(stored))
-        await browser.storage.local.set({ [SAVED_COLORS_KEY]: colors });
+        await sync.commit({ [SAVED_COLORS_KEY]: colors });
       return { colors };
     }
     if (msg.type === "recovery-preview" || msg.type === "recovery-confirm")
@@ -286,6 +297,8 @@ onMessage((msg, sender) => {
         "import",
         "recovery-confirm",
         "source-link-confirm",
+        "delete-saved-color",
+        "saved-colors",
       ].includes(msg.type)
     )
       void sync.run();

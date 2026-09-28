@@ -1,6 +1,7 @@
 import { keyFor, LIBRARY_KEY, summarize } from "./storage.js";
 import { validateBackup } from "./transfer.js";
 import { needsSourceSchema } from "./sources.js";
+import { SAVED_COLORS_KEY, customColors } from "./saved-colors.js";
 
 export const SYNC_KEY = "glint-local-sync-v1";
 export const HOST = "com.glint.sync";
@@ -28,6 +29,22 @@ export function createLocalSync(browser, serial) {
   const state = async () => (await storage.get(SYNC_KEY))[SYNC_KEY];
   const read = async (key, fallback) =>
     (await storage.get(key))[key] ?? fallback;
+  async function palette() {
+    const stored = await read(SAVED_COLORS_KEY, null);
+    if (Array.isArray(stored)) return customColors(stored);
+    // Migrate older profiles one conversation at a time, without get(null).
+    const colors = new Set();
+    for (const key of (await storage.getKeys()).filter((k) =>
+      k.startsWith("annotations:"),
+    ))
+      for (const color of customColors(
+        (await read(key, [])).map((row) => row.color),
+      ))
+        colors.add(color);
+    const found = [...colors];
+    await storage.set({ [SAVED_COLORS_KEY]: found });
+    return found;
+  }
   async function status() {
     const s = await state();
     return {
@@ -51,11 +68,19 @@ export function createLocalSync(browser, serial) {
     const result = await browser.runtime.sendNativeMessage(HOST, {
       protocol: 1,
       annotationSchema: 3,
+      paletteSchema: 1,
       ...message,
     });
     if (
+      result?.paletteSchema !== 1 &&
+      message.operations?.some((op) => op.kind.startsWith("palette-"))
+    )
+      throw new Error(
+        "Update Glint for Mac to sync saved custom colours. Pending changes remain saved locally.",
+      );
+    if (
       result?.annotationSchema !== 3 &&
-      message.operations?.some((op) => needsSourceSchema(op.row))
+      message.operations?.some((op) => op.row && needsSourceSchema(op.row))
     )
       throw new Error(
         "Update Glint for Mac to sync file-bound highlights. Pending changes remain saved locally.",
@@ -106,6 +131,11 @@ export function createLocalSync(browser, serial) {
     changes[pendingKey(op)] = value;
     s.pending.push({ op, conversation: row.conversation, id: row.id });
   }
+  function enqueueColor(s, changes, kind, color) {
+    const op = crypto.randomUUID();
+    changes[pendingKey(op)] = { op, kind, color };
+    s.pending.push({ op, color });
+  }
   async function commit(changes) {
     const s = await state();
     if (!s?.enabled) return storage.set(changes);
@@ -139,6 +169,16 @@ export function createLocalSync(browser, serial) {
       }
       changes[metaKey(key.slice(12))] = revisions;
     }
+    if (Object.hasOwn(changes, SAVED_COLORS_KEY)) {
+      const before = new Set(await palette());
+      const after = new Set(customColors(changes[SAVED_COLORS_KEY]));
+      changes[SAVED_COLORS_KEY] = [...after];
+      for (const color of after)
+        if (!before.has(color)) enqueueColor(s, changes, "palette-add", color);
+      for (const color of before)
+        if (!after.has(color))
+          enqueueColor(s, changes, "palette-delete", color);
+    }
     s.error = "";
     changes[SYNC_KEY] = s;
     // One storage write contains both the visible mutation and its outgoing record.
@@ -153,6 +193,14 @@ export function createLocalSync(browser, serial) {
       await storage.set({ [SYNC_KEY]: s });
     }
     const changes = {};
+    if (!s.paletteBootstrapped) {
+      for (const color of await palette())
+        if (!s.pending.some((item) => item.color === color))
+          enqueueColor(s, changes, "palette-seed", color);
+      s.paletteBootstrapped = true;
+      changes[SYNC_KEY] = s;
+      await storage.set(changes);
+    }
     // Bootstrap one existing conversation at a time. Never get(null).
     if (s.bootstrap.length && s.pending.length < 25) {
       const key = s.bootstrap[0],
@@ -203,13 +251,15 @@ export function createLocalSync(browser, serial) {
   }
   async function apply(result, sent) {
     const s = await state();
+    const paletteChanges = result.paletteChanges ?? [];
     if (
       !s ||
       s.database !== result.database ||
       !Number.isSafeInteger(result.cursor) ||
       result.cursor < s.cursor ||
       !Array.isArray(result.changes) ||
-      result.changes.length > 5 ||
+      !Array.isArray(paletteChanges) ||
+      result.changes.length + paletteChanges.length > 5 ||
       JSON.stringify(result.ack) !==
         JSON.stringify(sent.operations.map((op) => op.op))
     )
@@ -258,6 +308,23 @@ export function createLocalSync(browser, serial) {
         };
       } else changes[key].push(row);
       touched.add(row.conversation);
+    }
+    if (paletteChanges.length) {
+      const colors = new Set(await palette());
+      for (const item of paletteChanges) {
+        if (
+          customColors([item.color]).length !== 1 ||
+          !Number.isSafeInteger(item.rev) ||
+          item.rev <= 0 ||
+          item.rev > result.cursor ||
+          typeof item.deleted !== "boolean"
+        )
+          throw new Error("Invalid shared custom colour");
+        if (s.pending.some((p) => p.color === item.color)) continue;
+        if (item.deleted) colors.delete(item.color);
+        else colors.add(item.color);
+      }
+      changes[SAVED_COLORS_KEY] = [...colors];
     }
     const library = await read(LIBRARY_KEY, null);
     if (library && touched.size) {

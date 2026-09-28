@@ -507,6 +507,41 @@ try {
   console.log(
     "PASS: installed Zen/Chromium file identity survives native sync and note edits; deletion reaches both browsers.",
   );
+  const savedColor = "#b2e6bf";
+  assert.equal(
+    (
+      await zen.send({
+        type: "update",
+        conversation: row.conversation,
+        id: row.id,
+        color: savedColor,
+      })
+    ).ok,
+    true,
+  );
+  for (const browser of [zen, helium])
+    assert.equal((await browser.send({ type: "sync-now" })).status.error, "");
+  assert.ok(
+    (await helium.send({ type: "saved-colors" })).colors.includes(savedColor),
+  );
+  assert.equal(
+    (await helium.send({ type: "delete-saved-color", color: savedColor })).ok,
+    true,
+  );
+  for (const browser of [helium, zen])
+    assert.equal((await browser.send({ type: "sync-now" })).status.error, "");
+  assert.ok(
+    !(await zen.send({ type: "saved-colors" })).colors.includes(savedColor),
+  );
+  assert.equal(
+    (await zen.evaluate(`browser.storage.local.get(${JSON.stringify(key)})`))[
+      key
+    ][0].color,
+    savedColor,
+  );
+  console.log(
+    "PASS: saved custom colour appears in the other browser; deletion syncs without changing the highlight.",
+  );
   // Terminate the source browser before the destination retrieves its data.
   zen.close();
   response = await helium.send({ type: "sync-now" });
