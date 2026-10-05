@@ -64,6 +64,8 @@ export function makeCard(
   });
   summary.append(dot, label);
   editor.append(summary);
+  let customColourSelected = false;
+  let colourLoadVersion = 0;
   let select,
     picker,
     note,
@@ -174,17 +176,19 @@ export function makeCard(
     );
     const colourLabel = element("label", { text: "Colour " });
     const savedStatus = element("span", {
-      className: "muted",
+      className: "muted saved-colour-status",
       attrs: { role: "status" },
     });
-    const savedManager = element("details");
+    const savedManager = element("details", { className: "saved-colour-manager" });
     savedManager.append(element("summary", { text: "Manage saved colours" }));
-    const savedRows = element("div");
+    const savedRows = element("div", { className: "saved-colour-list" });
     savedManager.append(savedRows);
     async function refreshColors() {
+      const version = ++colourLoadVersion;
       try {
         const colors = await loadSavedColors();
-        const value = select.value;
+        if (version !== colourLoadVersion) return;
+        const value = customColourSelected ? "custom" : annotation.color;
         for (const option of select.querySelectorAll("[data-saved]"))
           option.remove();
         for (const color of colors)
@@ -194,7 +198,7 @@ export function makeCard(
               attrs: { value: color, "data-saved": "" },
             }),
           );
-        select.value = [...select.options].some(
+        select.value = !customColourSelected && [...select.options].some(
           (option) => option.value === value,
         )
           ? value
@@ -204,7 +208,8 @@ export function makeCard(
           ...colors.map((color) =>
             element("button", {
               text: `Delete ${color}`,
-              attrs: { "aria-label": `Delete saved colour ${color}` },
+              className: "saved-colour-delete",
+              attrs: { "aria-label": `Delete saved colour ${color}`, style: `--saved-colour: ${color}` },
               on: {
                 click: async (event) => {
                   const button = event.currentTarget;
@@ -237,14 +242,17 @@ export function makeCard(
       attrs: { type: "color", "aria-label": "Custom highlight colour" },
     });
     select.addEventListener("change", () => {
+      customColourSelected = select.value === "custom";
       picker.hidden = select.value !== "custom";
       if (select.value !== "custom")
         void change(annotation, { color: select.value });
       else picker.focus();
     });
     picker.addEventListener("change", async () => {
-      if (await change(annotation, { color: picker.value }))
+      if (await change(annotation, { color: picker.value })) {
+        customColourSelected = false;
         await refreshColors();
+      }
     });
     controls.append(
       colourLabel,
@@ -422,6 +430,7 @@ export function makeCard(
   article.append(quote, sourceStatus, recoveryStatus, context, editor);
   if (organisationSaved) article.append(archive);
   function update(next) {
+    if (annotation.color !== next.color) customColourSelected = false;
     annotation = next;
     origin.textContent = `${website(next.url)} · ${next.title || next.url || "Saved page"}`;
     archive.textContent = next.archived
@@ -460,7 +469,7 @@ export function makeCard(
         : "Edit highlight";
     dot.title = colorName(next.color);
     if (select && document.activeElement !== select)
-      select.value = [...select.options].some(
+      select.value = !customColourSelected && [...select.options].some(
         (option) => option.value === next.color,
       )
         ? next.color

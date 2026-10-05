@@ -1,4 +1,6 @@
 :root {
+    --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m4 6 4 4 4-4' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m4 6 4 4 4-4' fill='none' stroke='%23697384' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
     color-scheme: light dark;
     font:
         13px/1.5 system-ui,
@@ -230,13 +232,28 @@ textarea:focus-visible {
     width: fit-content;
     padding: 2px 0;
 }
-.editor > summary::after {
-    content: "⌄";
-    font-size: 12px;
-    margin-left: 3px;
+details > summary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    list-style: none;
 }
-.editor[open] > summary::after {
-    content: "⌃";
+details > summary::-webkit-details-marker { display: none; }
+details > summary::after {
+    content: "";
+    width: 14px;
+    height: 14px;
+    flex: none;
+    margin-left: auto;
+    background: currentColor;
+    mask: var(--chevron) center / contain no-repeat;
+    transition: transform 160ms ease;
+}
+details[open] > summary::after { transform: rotate(180deg); }
+.editor > summary::after { margin-left: 3px; }
+details > summary:hover { color: var(--text); }
+@media (prefers-reduced-motion: reduce) {
+    details > summary::after { transition: none; }
 }
 .colour-dot {
     width: 9px;
@@ -248,6 +265,7 @@ textarea:focus-visible {
 }
 .actions {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 7px;
     border-top: 1px solid var(--line);
@@ -280,6 +298,68 @@ textarea:focus-visible {
     display: flex;
     align-items: center;
     gap: 5px;
+}
+.actions > label {
+    flex: 0 1 190px;
+    min-width: 0;
+}
+.actions > label select {
+    flex: 1;
+    width: 145px;
+    max-width: 100%;
+}
+.actions > input[type="color"] {
+    flex: none;
+    width: 34px;
+    height: 34px;
+}
+.actions > .remove {
+    flex: none;
+    padding: 8px;
+    border-radius: 6px;
+}
+.actions > .remove:hover {
+    background: var(--destructive-bg);
+}
+.saved-colour-status {
+    order: 1;
+    flex-basis: 100%;
+    line-height: 1.5;
+}
+.saved-colour-manager {
+    order: 2;
+    flex-basis: 100%;
+    min-width: 0;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--field);
+}
+.saved-colour-manager > summary {
+    padding: 10px;
+}
+.saved-colour-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr));
+    gap: 8px;
+    padding: 0 10px 10px;
+}
+.editor button.saved-colour-delete {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    text-align: left;
+    font-size: 11px;
+    color: var(--danger);
+    margin: 0;
+}
+.saved-colour-delete::before {
+    content: "";
+    width: 14px;
+    height: 14px;
+    flex: none;
+    border-radius: 50%;
+    border: 1px solid #80808060;
+    background: var(--saved-colour);
 }
 select {
     max-width: 115px;
@@ -366,15 +446,6 @@ textarea {
     gap: 9px;
     list-style: none;
 }
-.website > summary::after {
-    content: "›";
-    font-size: 20px;
-    color: var(--muted);
-    margin-left: auto;
-}
-.website[open] > summary::after {
-    transform: rotate(90deg);
-}
 .site-badge {
     display: grid;
     place-items: center;
@@ -413,14 +484,6 @@ textarea {
     list-style: none;
     padding: 10px 1px;
     font-size: 11px;
-}
-.conversation > summary::before {
-    content: "›";
-    color: var(--muted);
-    font-size: 15px;
-}
-.conversation[open] > summary::before {
-    transform: rotate(90deg);
 }
 .conversation-title {
     flex: 1;
@@ -788,6 +851,19 @@ input[type="checkbox"] {
     flex-basis: 100%;
     margin-top: 4px;
 }
+select {
+    appearance: none;
+    min-height: 36px;
+    padding-right: 36px;
+    background-image: var(--select-chevron);
+    background-repeat: no-repeat;
+    background-position: right 10px center;
+    background-size: 16px 16px;
+}
+@media (forced-colors: active) {
+    select { appearance: auto; background-image: none; }
+    details > summary::after { background: CanvasText; }
+}
 .current,
 .topics-view,
 .review-view {
@@ -946,6 +1022,7 @@ button.archive-highlight {
     :root {
         --section: #aec3ff;
         --section-soft: #242f47;
+        --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m4 6 4 4 4-4' fill='none' stroke='%23aab5c6' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
         --field: #1b212b;
         --shadow: none;
         --destructive-bg: #39232b;
@@ -980,3 +1057,5 @@ button.archive-highlight {
 button.delete-highlight { color: var(--danger); background: var(--destructive-bg); border-color: var(--danger); }
 button.delete-highlight:hover { background: var(--destructive-bg); filter: brightness(.95); }
 .select-search-results { margin-bottom: 10px; }
+
+.editor .saved-colour-list button.saved-colour-delete { color: var(--danger); font-weight: 500; background: var(--surface); }
