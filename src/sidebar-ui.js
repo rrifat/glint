@@ -42,6 +42,7 @@ export function makeCard(
     selection,
     editId,
     current = false,
+    showSource = false,
   },
 ) {
   let annotation = initial;
@@ -416,10 +417,13 @@ export function makeCard(
     },
   });
   if (selection) article.append(selection.checkbox(initial));
+  const origin = element("p", { className: "card-source muted" });
+  if (showSource) article.append(origin);
   article.append(quote, sourceStatus, recoveryStatus, context, editor);
   if (organisationSaved) article.append(archive);
   function update(next) {
     annotation = next;
+    origin.textContent = `${website(next.url)} · ${next.title || next.url || "Saved page"}`;
     archive.textContent = next.archived
       ? "Restore highlight"
       : "Archive highlight";

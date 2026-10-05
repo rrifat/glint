@@ -60,7 +60,7 @@ export function formatSelection(
   }
   return sections.join("\n\n---\n\n");
 }
-export function makeReuse({ showError }) {
+export function makeReuse({ showError, deleteHighlights }) {
   const selected = new Map();
   let order = [],
     snapshots = [],
@@ -105,6 +105,35 @@ export function makeReuse({ showError }) {
   const action = element("button", { text: "Copy" }),
     close = element("button", { text: "Close preview" });
   const checks = new Map();
+  let deleteTargets = null,
+    deleteBusy = false;
+  const deletion = element("button", {
+    className: "delete-highlight",
+    text: "Delete selected highlights",
+  });
+  const cancelDelete = element("button", { text: "Cancel deletion" });
+  cancelDelete.hidden = true;
+  const deleteStatus = element("p", {
+    className: "muted",
+    attrs: { role: "status" },
+  });
+  deletion.hidden = !deleteHighlights;
+  function resetDeletion() {
+    deleteTargets = null;
+    deletion.textContent = "Delete selected highlights";
+    cancelDelete.hidden = true;
+    deleteStatus.textContent = "";
+  }
+  function forget(row) {
+    if (!deleteBusy) resetDeletion();
+    const id = key(row);
+    selected.delete(id);
+    order = order.filter((k) => k !== id);
+    snapshots = snapshots.filter((r) => key(r) !== id);
+    ++version;
+    if (open) render();
+    update();
+  }
   function update() {
     const visible = new Set();
     for (const [id, inputs] of checks)
@@ -114,8 +143,9 @@ export function makeReuse({ showError }) {
       (id) => !visible.has(id),
     ).length;
     count.textContent = `${selected.size} selected across sources and topics · ${outside} outside current view`;
-    preview.disabled = !selected.size;
-    clear.disabled = !selected.size;
+    preview.disabled = clear.disabled = deleteBusy || !selected.size;
+    deletion.disabled = deleteBusy || !selected.size;
+    cancelDelete.disabled = deleteBusy;
     for (const [id, inputs] of checks)
       for (const input of inputs) {
         if (!input.isConnected) {
@@ -123,6 +153,7 @@ export function makeReuse({ showError }) {
           continue;
         }
         input.checked = selected.has(id);
+        input.disabled = deleteBusy;
       }
   }
   function render() {
@@ -257,6 +288,7 @@ export function makeReuse({ showError }) {
     }
   });
   clear.addEventListener("click", () => {
+    resetDeletion();
     selected.clear();
     ++version;
     open = false;
@@ -265,6 +297,36 @@ export function makeReuse({ showError }) {
     order = [];
     snapshots = [];
     update();
+  });
+  cancelDelete.addEventListener("click", () => {
+    resetDeletion();
+    deletion.focus();
+  });
+  deletion.addEventListener("click", async () => {
+    if (!deleteTargets) {
+      deleteTargets = [...selected.values()];
+      deletion.textContent = `Confirm delete ${deleteTargets.length} highlights`;
+      cancelDelete.hidden = false;
+      deleteStatus.textContent =
+        "This deletes all selected highlights, including selections outside the current search or view. This cannot be undone.";
+      return;
+    }
+    const targets = deleteTargets;
+    deleteBusy = true;
+    update();
+    try {
+      const result = await deleteHighlights(targets);
+      for (const row of result.deleted) forget(row);
+      resetDeletion();
+      deleteStatus.textContent = result.error
+        ? `${result.deleted.length} deleted. Stopped: ${result.error} Remaining selections are kept for retry.`
+        : `${result.deleted.length} highlights deleted.`;
+    } catch (error) {
+      deleteStatus.textContent = error.message;
+    } finally {
+      deleteBusy = false;
+      update();
+    }
   });
   close.addEventListener("click", () => {
     ++version;
@@ -293,11 +355,19 @@ export function makeReuse({ showError }) {
     action,
     close,
   );
-  node.append(count, preview, clear);
+  node.append(count, preview, clear, deletion, cancelDelete, deleteStatus);
   update();
   return {
     node,
     refresh: update,
+    forget,
+    select(rows) {
+      if (deleteBusy) return;
+      resetDeletion();
+      for (const row of rows)
+        selected.set(key(row), { conversation: row.conversation, id: row.id });
+      update();
+    },
     checkbox(row) {
       const id = key(row),
         label = element("label", { className: "select-highlight" }),
@@ -311,6 +381,8 @@ export function makeReuse({ showError }) {
       if (!checks.has(id)) checks.set(id, new Set());
       checks.get(id).add(input);
       input.addEventListener("change", () => {
+        if (deleteBusy) return;
+        resetDeletion();
         if (input.checked)
           selected.set(id, { conversation: row.conversation, id: row.id });
         else selected.delete(id);

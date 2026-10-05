@@ -127,65 +127,7 @@ h1 {
     margin: 0;
     list-style: none;
 }
-.search-result {
-    margin: 8px 0;
-    border: 1px solid var(--line);
-    border-left: 3px solid var(--accent);
-    border-radius: 8px;
-    background: var(--surface);
-}
-.search-result-button {
-    display: block;
-    width: 100%;
-    padding: 10px 11px;
-    border: 0;
-    background: none;
-    text-align: left;
-}
-.search-result-source,
-.search-result-title,
-.search-result-quote {
-    display: block;
-    overflow-wrap: anywhere;
-}
-.search-result-source {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 1;
-    overflow: hidden;
-    color: var(--focus);
-    font-size: 10px;
-    font-weight: 650;
-}
-.search-result-title {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    overflow: hidden;
-    margin: 2px 0 5px;
-    font-size: 11px;
-    font-weight: 650;
-}
-.search-result-quote {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 3;
-    overflow: hidden;
-    white-space: pre-wrap;
-    font-size: 12px;
-    line-height: 1.5;
-}
-.search-result-button:hover .search-result-quote {
-    color: var(--focus);
-}
-.search-result-note {
-    margin: 0;
-    padding: 0 11px 10px;
-    color: var(--muted);
-    font-size: 11px;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-}
+.card-source { overflow-wrap: anywhere; margin: 0 0 8px; }
 .search-result-match {
     margin: 0;
     padding: 0 11px 10px;
@@ -870,8 +812,7 @@ input[type="checkbox"] {
     margin-bottom: 12px;
 }
 .highlight-card,
-.website,
-.search-result {
+.website {
     border-radius: 12px;
     box-shadow: var(--shadow);
 }
@@ -1035,3 +976,7 @@ button.archive-highlight {
         padding: 7px 5px !important;
     }
 }
+
+button.delete-highlight { color: var(--danger); background: var(--destructive-bg); border-color: var(--danger); }
+button.delete-highlight:hover { background: var(--destructive-bg); filter: brightness(.95); }
+.select-search-results { margin-bottom: 10px; }

@@ -193,7 +193,7 @@ test("sidebar search is bounded, safe, and restores browsing on clear", async ()
     input.dispatchEvent(new w.Event("input"));
     await wait();
     assert.equal(w.document.querySelectorAll(".search-result").length, 1);
-    w.document.querySelector(".search-result-button").click();
+    w.document.querySelector(".search-result .quote").click();
     await wait(30);
     assert.deepEqual(openedUrls, [other]);
   } finally {

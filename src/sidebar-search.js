@@ -1,11 +1,10 @@
-import { colorValue } from "./colors.js";
-import { element, website } from "./sidebar-ui.js";
+import { element, makeCard, reconcile } from "./sidebar-ui.js";
 import { LIBRARY_KEY, readConversation } from "./storage.js";
 import { searchHighlights } from "./highlight-search.js";
 
 export function makeSearch({
   browser,
-  jump,
+  handlers,
   onActive,
   selection,
   filterRows = async () => (row) => !row.archived,
@@ -44,7 +43,13 @@ export function makeSearch({
     text: "Show 25 more results",
   });
   more.hidden = true;
-  results.append(status, list, more);
+  const selectShown = element("button", {
+    text: "Select shown results",
+    className: "select-search-results",
+    on: { click: () => selection.select(loadedRows) },
+  });
+  selectShown.hidden = !selection?.select;
+  results.append(status, selectShown, list, more);
   node.append(label, field, results);
 
   let timer;
@@ -53,15 +58,24 @@ export function makeSearch({
   let count = 0;
   let busy = false;
   let summaries = null;
+  let loadedRows = [];
+  const cards = new Map();
+  let refreshCount = 25;
 
-  function reset() {
+  function reset(preserve = false) {
+    refreshCount = preserve ? Math.max(refreshCount, count) : 25;
     clearTimeout(timer);
     ++version;
     cursor = null;
     count = 0;
     busy = false;
     summaries = null;
-    list.replaceChildren();
+    loadedRows = [];
+    selectShown.disabled = true;
+    if (!preserve) {
+      cards.clear();
+      list.replaceChildren();
+    }
     more.hidden = true;
     results.hidden = !input.value.trim();
     clear.hidden = !input.value;
@@ -69,43 +83,35 @@ export function makeSearch({
     if (!results.hidden) status.textContent = "Searching…";
   }
 
-  function resultNode(row) {
-    const item = element("li", { className: "search-result" });
-    item.style.setProperty("--accent", colorValue(row.color));
-    const source = element("span", {
-      className: "search-result-source",
-      text: row.sourceName
-        ? `${website(row.url)} · ${row.sourceName}`
-        : website(row.url),
-    });
-    const title = element("span", {
-      className: "search-result-title",
-      text: row.title || row.url || "Saved page",
-    });
-    const quote = element("span", {
-      className: "search-result-quote",
-      text: row.quote,
-    });
-    const button = element("button", {
-      className: "search-result-button",
-      attrs: { type: "button" },
-      on: { click: () => void jump(row) },
-    });
-    button.append(source, title, quote);
-    if (selection) item.append(selection.checkbox(row));
-    item.append(button);
-    if (row.note)
-      item.append(
-        element("p", { className: "search-result-note", text: row.note }),
-      );
-    if (row.closeMatch)
-      item.append(
-        element("p", {
+  function renderRows() {
+    const keys = new Set();
+    const children = loadedRows.map((row) => {
+      const key = JSON.stringify([row.conversation, row.id]);
+      keys.add(key);
+      let entry = cards.get(key);
+      if (!entry) {
+        const card = makeCard(row.annotation, {
+          ...handlers,
+          selection,
+          showSource: true,
+        });
+        const item = element("li", { className: "search-result" });
+        const match = element("p", {
           className: "search-result-match",
           text: "Close spelling match",
-        }),
-      );
-    return item;
+        });
+        card.node.append(match);
+        item.append(card.node);
+        entry = { item, card, match };
+        cards.set(key, entry);
+      }
+      entry.card.update(row.annotation);
+      entry.match.hidden = !row.closeMatch;
+      return entry.item;
+    });
+    for (const key of cards.keys()) if (!keys.has(key)) cards.delete(key);
+    reconcile(list, children);
+    selection?.refresh();
   }
 
   async function loadSummaries() {
@@ -136,19 +142,27 @@ export function makeSearch({
       summaries = loaded;
       const include = await filterRows();
       if (token !== version) return;
-      const response = await searchHighlights(
-        summaries,
-        readConversation,
-        query,
-        position,
-        () => token !== version,
-        include,
-      );
-      if (token !== version) return;
-      const batch = response.results || [];
-      list.append(...batch.map(resultNode));
-      count += batch.length;
-      cursor = response.next;
+      let next = position;
+      const batch = [];
+      do {
+        const response = await searchHighlights(
+          summaries,
+          readConversation,
+          query,
+          next,
+          () => token !== version,
+          include,
+          true,
+        );
+        if (token !== version) return;
+        batch.push(...response.results);
+        next = response.next;
+      } while (next && !position && batch.length < refreshCount);
+      loadedRows.push(...batch);
+      selectShown.disabled = !loadedRows.length;
+      renderRows();
+      count = loadedRows.length;
+      cursor = next;
       status.textContent = count
         ? `Showing ${count}${cursor ? " or more" : ""} ${count === 1 ? "result" : "results"}`
         : "No saved highlights match this search.";
@@ -167,8 +181,8 @@ export function makeSearch({
     }
   }
 
-  function schedule() {
-    reset();
+  function schedule(preserve = false) {
+    reset(preserve === true);
     if (results.hidden || input.isComposing) return;
     timer = setTimeout(() => void load(), 180);
   }
@@ -184,7 +198,7 @@ export function makeSearch({
     node,
     active: () => !results.hidden,
     refresh() {
-      if (input.value.trim()) schedule();
+      if (input.value.trim()) schedule(true);
     },
   };
 }

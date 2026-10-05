@@ -256,7 +256,7 @@ try {
   );
   assert.match(
     await zen.evaluate(
-      `document.querySelector('.search-result-quote').textContent`,
+      `document.querySelector('.search-result .quote').textContent`,
     ),
     /A saved passage/,
   );

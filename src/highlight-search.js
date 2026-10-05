@@ -121,6 +121,7 @@ export async function searchHighlights(
   cursor,
   cancelled = () => false,
   include = (row) => !row.archived,
+  includeAnnotations = false,
 ) {
   const query = searchQuery(value);
   if (!query) return { results: [], next: null };
@@ -181,6 +182,7 @@ export async function searchHighlights(
         note: note ? excerpt(note, query, terms, 140) : "",
         sourceName: file,
         closeMatch: score === 1,
+        ...(includeAnnotations ? { annotation: row } : {}),
       });
     }
   }

@@ -220,7 +220,7 @@ try {
       await until(() =>
         evaluate(
           sidebar,
-          `document.querySelectorAll('.search-result').length === 1 && document.querySelector('.search-result-note')?.textContent === ${JSON.stringify(note)}`,
+          `document.querySelectorAll('.search-result').length === 1 && document.querySelector('.search-result .editor')?.textContent.includes('Edit highlight')`,
         ),
       );
     };
@@ -724,7 +724,7 @@ try {
       await until(() =>
         evaluate(
           sidebar,
-          `document.querySelectorAll('.search-result').length === 1 && document.querySelector('.search-result-note')?.textContent === 'Original note'`,
+          `document.querySelectorAll('.search-result').length === 1 && document.querySelector('.search-result .editor')?.textContent.includes('Edit highlight')`,
         ),
       );
       await command(
@@ -1502,6 +1502,28 @@ try {
       console.log(
         "PASS: installed Topics editor, atomic note/membership/review save, archive/restore, selected-output preview, recall reveal and persisted review event.",
       );
+      const deletionRows = [1, 2, 3].map(n => ({ ...reviewRow, id: `search-delete-${n}`, note: '', anchor: {exact:'Search deletion fixture',prefix:'',suffix:'',start:0,end:23} }));
+      for (const annotation of deletionRows) assert.equal((await send({type:'save', conversation:annotation.conversation, annotation})).ok, true);
+      await evaluate(sidebar, `[...document.querySelectorAll('.selected-reuse button')].find(b=>b.textContent==='Clear selection').click(); const input=document.querySelector('#highlight-search');input.value='Search deletion fixture';input.dispatchEvent(new Event('input',{bubbles:true}));window.scrollTo(0,0)`);
+      await until(() => evaluate(sidebar, `document.querySelectorAll('.search-result').length===3`));
+      const deletionShot = await command('Page.captureScreenshot', {}, sidebar);
+      await writeFile(join(work,'search-deletion.png'),Buffer.from(deletionShot.data,'base64'));
+      await evaluate(sidebar, `document.querySelector('.search-result .editor').open=true`);
+      await until(() => evaluate(sidebar, `!!document.querySelector('.search-result .remove')`));
+      assert.equal(await evaluate(sidebar, `!!document.querySelector('.search-result .collection-picker') && !!document.querySelector('.search-result .review-editor') && !!document.querySelector('.search-result .saved-context')`), true);
+      const searchNote = 'Full note saved through the shared search card. '.repeat(10);
+      await evaluate(sidebar, `const note=document.querySelector('.search-result [aria-label="Highlight note"]');note.value=${JSON.stringify(searchNote)};note.dispatchEvent(new Event('input'));document.querySelector('.search-result .save-note').click()`);
+      await until(async () => (await send({type:'export'})).backup.annotations.some(a=>a.id.startsWith('search-delete-') && a.note===searchNote));
+      await until(() => evaluate(sidebar, `document.querySelector('.search-result .save-note')?.disabled===false`));
+      await evaluate(sidebar, `document.querySelector('.search-result .remove').click()`);
+      await until(() => evaluate(sidebar, `document.querySelectorAll('.search-result').length===2`));
+      await evaluate(sidebar, `document.querySelector('.select-search-results').click();document.querySelector('.selected-reuse .delete-highlight').click()`);
+      assert.equal((await send({type:'export'})).backup.annotations.filter(a=>a.id.startsWith('search-delete-')).length,2);
+      await evaluate(sidebar, `document.querySelector('.selected-reuse .delete-highlight').click()`);
+      await until(async () => !(await send({type:'export'})).backup.annotations.some(a=>a.id.startsWith('search-delete-')));
+      await until(() => evaluate(sidebar, `document.querySelectorAll('.search-result').length===0`));
+      assert.ok((await send({type:'export'})).backup.annotations.some(a=>a.id===reviewRow.id));
+      console.log('PASS: installed shared search card deletion and confirmed bulk deletion refresh results and preserve other records.');
       console.log(`Isolated test profile and generated exports: ${work}`);
     }
   }

@@ -28,7 +28,7 @@ let refreshVersion = 0,
   libraryVersion = 0,
   refreshTimer;
 const drafts = new Map();
-const reuse = makeReuse({ showError });
+const reuse = makeReuse({ showError, deleteHighlights });
 const handlers = {
   editId: query.get("edit"),
   selection: reuse,
@@ -185,7 +185,7 @@ archiveSelect.addEventListener("change", () => {
 });
 const search = makeSearch({
   browser,
-  jump,
+  handlers,
   selection: reuse,
   onActive() {
     renderView();
@@ -530,8 +530,10 @@ async function change(annotation, patch, type = "update") {
         result?.error ||
           "Could not save the change. Reload the extension and page.",
       );
-    if (type === "delete")
+    if (type === "delete") {
       drafts.delete(JSON.stringify([annotation.conversation, annotation.id]));
+      reuse.forget(annotation);
+    }
     await refresh();
     search.refresh();
     await topics.refresh();
@@ -540,6 +542,34 @@ async function change(annotation, patch, type = "update") {
     showError(error);
     return false;
   }
+}
+async function deleteHighlights(targets) {
+  const deleted = [];
+  let error;
+  for (const target of targets) {
+    try {
+      const result = await browser.runtime.sendMessage({
+        type: "delete",
+        conversation: target.conversation,
+        id: target.id,
+      });
+      if (!result?.ok)
+        throw new Error(result?.error || "Could not delete the highlight.");
+      deleted.push(target);
+      drafts.delete(JSON.stringify([target.conversation, target.id]));
+    } catch (failure) {
+      error = failure.message;
+      break;
+    }
+  }
+  search.refresh();
+  try {
+    await refresh();
+    await topics.refresh();
+  } catch (failure) {
+    showError(failure);
+  }
+  return { deleted, error };
 }
 async function enrich(annotation, preview) {
   if (state.conversation !== annotation.conversation)
