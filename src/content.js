@@ -1,3 +1,4 @@
+import { captureContext } from "./context-capture.js";
 import { createPdfLayerTracker } from "./pdf-layers.js";
 import {
   SAVED_COLORS_KEY,
@@ -110,17 +111,26 @@ function reportError(error) {
     customStyle.remove();
     for (const remove of pageListeners.splice(0)) remove();
     // The old context cannot reconnect. A page refresh installs a fresh script.
-    notify("Glint was reloaded. Refresh this page to highlight again. Save any unfinished message first.", true);
+    notify(
+      "Glint was reloaded. Refresh this page to highlight again. Save any unfinished message first.",
+      true,
+    );
   } else if (extensionActive) notify(error.message || String(error));
 }
 function sendStatus(type) {
   if (!extensionActive) return;
   try {
-    Promise.resolve(browser.runtime.sendMessage({ type, conversation })).catch((error) => {
-      if (/extension context invalidated/i.test(error?.message || String(error))) reportError(error);
-    });
+    Promise.resolve(browser.runtime.sendMessage({ type, conversation })).catch(
+      (error) => {
+        if (
+          /extension context invalidated/i.test(error?.message || String(error))
+        )
+          reportError(error);
+      },
+    );
   } catch (error) {
-    if (/extension context invalidated/i.test(error?.message || String(error))) reportError(error);
+    if (/extension context invalidated/i.test(error?.message || String(error)))
+      reportError(error);
   }
 }
 function swatch(color) {
@@ -565,7 +575,8 @@ listen(document, "keyup", (event) => {
   else if (!event.composedPath().includes(host) && event.shiftKey) capture();
 });
 listen(
-  document, "scroll",
+  document,
+  "scroll",
   (event) => {
     if (!event.composedPath().includes(host)) dismissPalette();
   },
@@ -615,6 +626,7 @@ async function save(color = "yellow") {
       scope: info.scope,
       ...(info.source ? { source: info.source } : {}),
       anchor,
+      context: captureContext({ ...info, range, provider: adapter.name }),
       color,
       note: "",
       url: location.href,
@@ -707,8 +719,7 @@ function restore(root) {
       if (range) ranges.set(a.id, range);
       else ranges.delete(a.id);
     }
-    if (statusChanged)
-      sendStatus("recovery-status");
+    if (statusChanged) sendStatus("recovery-status");
   }
   const id = adapter.messageId(root);
   const candidates =
@@ -881,7 +892,9 @@ const observer = new MutationObserver((records) => {
       for (const root of dirty) if (root.isConnected) restore(root);
       // Page-scoped selections can span several provider messages.
       if (
-        annotations.some((a) => a.scope === "page" || a.scope === "conversation")
+        annotations.some(
+          (a) => a.scope === "page" || a.scope === "conversation",
+        )
       )
         restore(document.body);
       restoreWithoutIdentity();
@@ -915,7 +928,11 @@ browser.storage.onChanged.addListener((changes, area) => {
   if (changes[SAVED_COLORS_KEY] && !palette.hidden) void refreshSavedColors();
 });
 onMessage((msg) => {
-  if (!extensionActive) return Promise.resolve({ ok: false, reason: "Glint was reloaded. Refresh this page to highlight again." });
+  if (!extensionActive)
+    return Promise.resolve({
+      ok: false,
+      reason: "Glint was reloaded. Refresh this page to highlight again.",
+    });
   if (msg.type === "source-link-match") {
     if (
       !supported ||
@@ -993,7 +1010,10 @@ onMessage((msg) => {
   }
   if (msg.type === "navigate") {
     dismissPalette();
-    return reload().catch((error) => { reportError(error); return { ok: false, reason: error.message }; });
+    return reload().catch((error) => {
+      reportError(error);
+      return { ok: false, reason: error.message };
+    });
   }
   if (msg.type === "context")
     return Promise.resolve({
@@ -1006,7 +1026,11 @@ onMessage((msg) => {
   if (msg.type === "scroll")
     return (async () => {
       await reload().catch(reportError);
-      if (!extensionActive) return { ok: false, reason: "Glint was reloaded. Refresh this page to highlight again." };
+      if (!extensionActive)
+        return {
+          ok: false,
+          reason: "Glint was reloaded. Refresh this page to highlight again.",
+        };
       const range = ranges.get(msg.id);
       if (!range) {
         const reason =

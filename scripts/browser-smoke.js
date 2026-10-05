@@ -490,6 +490,7 @@ try {
         "Hello world. A saved passage.",
       );
       const row = backup.annotations[0];
+      assert.equal(row.context.status, "missing");
       assert.equal(
         (
           await send({
@@ -959,8 +960,10 @@ try {
         ),
       );
       assert.equal(fileRow.source.key, fileKey);
+      assert.equal(fileRow.context.method, "document");
+      assert.equal(fileRow.context.location, fileRow.source.name);
       assert.equal(fileRow.anchor.exact, "A quoted passage");
-      assert.equal((await send({ type: "export" })).backup.version, 3);
+      assert.equal((await send({ type: "export" })).backup.version, 4);
       const yellowCount = () =>
         evaluate(filePage, `CSS.highlights.get('ph-yellow')?.size || 0`);
       await until(async () => (await yellowCount()) === 1);
@@ -1104,21 +1107,75 @@ try {
       );
       assert.notEqual(linked.id, oldFileRow.id);
       assert.equal(linked.source.key, fileKey);
-      const organise = (message) => evaluate(sidebar, `chrome.runtime.sendMessage(${JSON.stringify(message)})`);
-      const createdCollection = await organise({ type: "organisation", action: "create", name: "Research", description: "Installed R1 fixture" });
-      assert.equal(createdCollection.ok, true, JSON.stringify(createdCollection));
-      assert.equal((await organise({ type: "organisation", action: "membership", conversation: linked.conversation,
-        highlightId: linked.id, collectionId: createdCollection.collection.id, active: true })).ok, true);
-      const capturedContext = { capturedAt: 1, method: "document", status: "partial", heading: "Fixture section", before: "Before.", truncated: [] };
-      assert.equal((await organise({ type: "update", conversation: linked.conversation, id: linked.id,
-        context: capturedContext, archived: true })).ok, true);
+      const organise = (message) =>
+        evaluate(
+          sidebar,
+          `chrome.runtime.sendMessage(${JSON.stringify(message)})`,
+        );
+      const createdCollection = await organise({
+        type: "organisation",
+        action: "create",
+        name: "Research",
+        description: "Installed R1 fixture",
+      });
+      assert.equal(
+        createdCollection.ok,
+        true,
+        JSON.stringify(createdCollection),
+      );
+      assert.equal(
+        (
+          await organise({
+            type: "organisation",
+            action: "membership",
+            conversation: linked.conversation,
+            highlightId: linked.id,
+            collectionId: createdCollection.collection.id,
+            active: true,
+          })
+        ).ok,
+        true,
+      );
+      const capturedContext = {
+        capturedAt: 1,
+        method: "document",
+        status: "partial",
+        heading: "Fixture section",
+        before: "Before.",
+        truncated: [],
+      };
+      assert.equal(
+        (
+          await organise({
+            type: "update",
+            conversation: linked.conversation,
+            id: linked.id,
+            context: capturedContext,
+            archived: true,
+          })
+        ).ok,
+        true,
+      );
       const organisedBackup = (await send({ type: "export" })).backup;
       assert.equal(organisedBackup.version, 4);
-      assert.deepEqual(organisedBackup.annotations.find((r) => r.id === linked.id).context, capturedContext);
-      assert.equal(organisedBackup.collections[0].id, createdCollection.collection.id);
+      assert.deepEqual(
+        organisedBackup.annotations.find((r) => r.id === linked.id).context,
+        capturedContext,
+      );
+      assert.equal(
+        organisedBackup.collections[0].id,
+        createdCollection.collection.id,
+      );
       assert.equal(organisedBackup.memberships[0].highlightId, linked.id);
-      assert.equal((await send({ type: "import", backup: organisedBackup })).added, 0);
-      assert.ok((await send({ type: "export", beforeOrganisation: true })).backup.annotations.some((r) => r.id === linked.id));
+      assert.equal(
+        (await send({ type: "import", backup: organisedBackup })).added,
+        0,
+      );
+      assert.ok(
+        (
+          await send({ type: "export", beforeOrganisation: true })
+        ).backup.annotations.some((r) => r.id === linked.id),
+      );
       for (const annotation of [fileRow, pdfRow, linked])
         assert.equal(
           (
@@ -1131,11 +1188,21 @@ try {
           true,
         );
       console.log(
-        "PASS: installed ChatGPT Markdown/PDF source isolation, close/switch/reload, transparent PDF text, version 3 backup and sidebar legacy source confirmation.",
+        "PASS: installed ChatGPT Markdown/PDF source isolation, close/switch/reload, transparent PDF text, version 4 backup and sidebar legacy source confirmation.",
       );
-      const organisationState = await organise({ type: "organisation", action: "read" });
-      assert.equal(organisationState.memberships.some((m) => m.highlightId === linked.id && m.active), false);
-      console.log("PASS: installed R1 collection/membership services, context/archive format-4 backup, repeat import, pre-upgrade recovery export and deletion cleanup.");
+      const organisationState = await organise({
+        type: "organisation",
+        action: "read",
+      });
+      assert.equal(
+        organisationState.memberships.some(
+          (m) => m.highlightId === linked.id && m.active,
+        ),
+        false,
+      );
+      console.log(
+        "PASS: installed R1 collection/membership services, context/archive format-4 backup, repeat import, pre-upgrade recovery export and deletion cleanup.",
+      );
       console.log(`Isolated test profile and generated exports: ${work}`);
     }
   }

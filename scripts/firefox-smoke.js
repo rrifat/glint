@@ -237,27 +237,37 @@ try {
   });
   const original = backup.annotations[0];
   assert.equal(original.anchor.exact, "Hello world. A saved passage.");
-  const sidebarURL = await zen.evaluate(`browser.runtime.getURL('sidebar.html')`);
-  const searchWindow = (await zen.command("WebDriver:NewWindow", { type: "tab" }))
-    .handle;
+  const sidebarURL = await zen.evaluate(
+    `browser.runtime.getURL('sidebar.html')`,
+  );
+  const searchWindow = (
+    await zen.command("WebDriver:NewWindow", { type: "tab" })
+  ).handle;
   await switchTo(searchWindow);
   await zen.command("WebDriver:Navigate", { url: sidebarURL });
   await zen.evaluate(
     `(()=>{const input=document.querySelector('#highlight-search');input.value='saved passage';input.dispatchEvent(new Event('input',{bubbles:true}));})()`,
   );
-  await until(async () =>
-    (await zen.evaluate(`document.querySelectorAll('.search-result').length`)) === 1,
+  await until(
+    async () =>
+      (await zen.evaluate(
+        `document.querySelectorAll('.search-result').length`,
+      )) === 1,
   );
   assert.match(
-    await zen.evaluate(`document.querySelector('.search-result-quote').textContent`),
+    await zen.evaluate(
+      `document.querySelector('.search-result-quote').textContent`,
+    ),
     /A saved passage/,
   );
   await zen.evaluate(
     `(()=>{const input=document.querySelector('#highlight-search');input.value='savd passge';input.dispatchEvent(new Event('input',{bubbles:true}));})()`,
   );
-  await until(async () =>
-    (await zen.evaluate(`document.querySelector('.search-result-match')?.textContent`)) ===
-    "Close spelling match",
+  await until(
+    async () =>
+      (await zen.evaluate(
+        `document.querySelector('.search-result-match')?.textContent`,
+      )) === "Close spelling match",
   );
   console.log("PASS: Firefox sidebar exact and typo-tolerant search.");
   await switchTo(control);
@@ -443,7 +453,7 @@ try {
   await switchTo(control);
   assert.equal((await toPage({ type: "scroll", id: pdfRow.id })).ok, false);
   const exported = (await zen.send({ type: "export" })).backup;
-  assert.equal(exported.version, 3);
+  assert.equal(exported.version, 4);
   assert.equal(
     exported.annotations.find((a) => a.id === documentRow.id).source.key,
     fileKey,
@@ -460,7 +470,7 @@ try {
       true,
     );
   console.log(
-    "PASS: installed Firefox Markdown/PDF source isolation, same-quote copies, same-name files, reload, PDF transparency and version 3 export.",
+    "PASS: installed Firefox Markdown/PDF source isolation, same-quote copies, same-name files, reload, PDF transparency and version 4 export.",
   );
   console.log("Isolated profile:", work);
 } finally {

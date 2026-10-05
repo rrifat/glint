@@ -148,3 +148,7 @@ Collection/membership conflicts are preserved and displayed in Sync’s version 
 ### Toolbox unavailable after reloading Glint
 
 If Helium reports **Extension context invalidated**, an already-open page still has Glint’s old content script. Save any unfinished message, reload Glint in the browser’s extension manager after updating, then refresh the affected page. Saved highlights remain in storage. The updated script stops stale retries and shows a persistent refresh instruction when it detects this error.
+
+### Saved context (R1 development)
+
+New highlights also save an available nearby heading and neighbouring paragraphs, bounded to 1,000 Unicode characters each. Open **Show context** on a popup/sidebar card to read the snapshot and its captured time, availability and shortening status. Existing highlights are retained without inventing context. Supported file snapshots include the file name; related questions and PDF page numbers are not guessed. Anonymous/page-wide provider highlights currently report unavailable context. Reload Glint and existing pages after rebuilding to see these changes. Explicit enrichment/replacement of older snapshots is still pending.

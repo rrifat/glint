@@ -252,9 +252,61 @@ export function makeCard(
     editor.append(controls, noteLabel, saveNote, noteStatus);
     update(annotation);
   });
-  article.append(quote, sourceStatus, recoveryStatus, editor);
+  const context = element("details", { className: "saved-context" });
+  context.append(element("summary", { text: "Show context" }));
+  const contextBody = element("div", { className: "context-body" });
+  context.append(contextBody);
+  let contextRevision;
+  function renderContext() {
+    const revision = JSON.stringify(annotation.context ?? null);
+    if (revision === contextRevision) return;
+    contextRevision = revision;
+    contextBody.replaceChildren();
+    const snapshot = annotation.context;
+    if (!snapshot) {
+      contextBody.append(
+        element("p", {
+          className: "muted",
+          text: "No context was captured for this highlight.",
+        }),
+      );
+      return;
+    }
+    const labels = {
+      heading: "Heading",
+      before: "Before passage",
+      after: "After passage",
+      question: "Related question",
+      location: "Location",
+    };
+    for (const [field, label] of Object.entries(labels)) {
+      if (!snapshot[field]) continue;
+      contextBody.append(
+        element("strong", { text: label }),
+        element("p", { text: snapshot[field] }),
+      );
+    }
+    contextBody.append(
+      element("p", {
+        className: "muted",
+        text: `Saved snapshot · ${new Date(snapshot.capturedAt).toLocaleString()} · ${snapshot.status === "missing" ? "Context unavailable" : snapshot.status === "partial" ? "Partial context" : "Surrounding paragraphs captured"}${snapshot.truncated.length ? " · Some text shortened" : ""}`,
+      }),
+    );
+    if (!snapshot.question && annotation.provider !== "web")
+      contextBody.append(
+        element("p", {
+          className: "muted",
+          text: "Related question not established.",
+        }),
+      );
+  }
+  context.addEventListener("toggle", () => {
+    if (context.open) renderContext();
+  });
+  article.append(quote, sourceStatus, recoveryStatus, context, editor);
   function update(next) {
     annotation = next;
+    if (context.open) renderContext();
     sourceStatus.hidden = !legacySource(next) && next.scope !== "document";
     sourceStatus.textContent = legacySource(next)
       ? "Unresolved · source not recorded. Choose a source in Edit highlight."
