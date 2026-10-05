@@ -38,6 +38,12 @@ let selected = null;
 let selectedText = null;
 let generation = 0;
 let editingIds = [];
+let extensionActive = true;
+const pageListeners = [];
+function listen(target, type, listener, options) {
+  target.addEventListener(type, listener, options);
+  pageListeners.push(() => target.removeEventListener(type, listener, options));
+}
 const supported =
   !!globalThis.CSS?.highlights && typeof Highlight !== "undefined";
 const host = document.createElement("div");
@@ -72,11 +78,50 @@ const picker = custom.querySelector("[type=color]");
 const hex = custom.querySelector("[type=text]");
 const customToggle = shadow.querySelector(".custom-toggle");
 let statusTimer;
-function notify(message) {
+function notify(message, persistent = false) {
   status.textContent = message;
   status.hidden = false;
   clearTimeout(statusTimer);
-  statusTimer = setTimeout(() => (status.hidden = true), 5000);
+  if (!persistent) statusTimer = setTimeout(() => (status.hidden = true), 5000);
+}
+function reportError(error) {
+  if (/extension context invalidated/i.test(error?.message || String(error))) {
+    if (!extensionActive) return;
+    extensionActive = false;
+    ++generation;
+    ++savedRequest;
+    observer.disconnect();
+    clearTimeout(timer);
+    timer = null;
+    dirty.clear();
+    dismissPalette();
+    annotations = [];
+    ranges.clear();
+    byMessage.clear();
+    recoveryStatuses.clear();
+    fallbackIds.clear();
+    fallbackStatuses.clear();
+    sourceStatuses.clear();
+    updatePdfLayers([]);
+    for (const [name, highlight] of ownedHighlights)
+      if (CSS.highlights.get(name) === highlight) CSS.highlights.delete(name);
+    ownedHighlights.clear();
+    registered.clear();
+    customStyle.remove();
+    for (const remove of pageListeners.splice(0)) remove();
+    // The old context cannot reconnect. A page refresh installs a fresh script.
+    notify("Glint was reloaded. Refresh this page to highlight again. Save any unfinished message first.", true);
+  } else if (extensionActive) notify(error.message || String(error));
+}
+function sendStatus(type) {
+  if (!extensionActive) return;
+  try {
+    Promise.resolve(browser.runtime.sendMessage({ type, conversation })).catch((error) => {
+      if (/extension context invalidated/i.test(error?.message || String(error))) reportError(error);
+    });
+  } catch (error) {
+    if (/extension context invalidated/i.test(error?.message || String(error))) reportError(error);
+  }
 }
 function swatch(color) {
   const button = document.createElement("button");
@@ -108,6 +153,7 @@ savedSection.append(savedCaption, savedSwatches);
 shadow.querySelector(".custom-caption").before(savedSection);
 let savedRequest = 0;
 async function refreshSavedColors() {
+  if (!extensionActive) return;
   const request = ++savedRequest;
   try {
     const colors = await loadSavedColors();
@@ -140,7 +186,7 @@ async function refreshSavedColors() {
             customToggle.focus();
             notify("Saved colour deleted. Existing highlights are unchanged.");
           } catch (error) {
-            notify(error.message);
+            reportError(error);
             remove.disabled = false;
           }
         });
@@ -151,7 +197,7 @@ async function refreshSavedColors() {
     savedSection.hidden = !colors.length;
     positionPalette();
   } catch (error) {
-    notify(error.message);
+    reportError(error);
   }
 }
 custom.querySelector(".apply").textContent = "Apply & save";
@@ -240,7 +286,7 @@ dragHandle.addEventListener("keydown", (event) => {
   };
   positionPalette();
 });
-addEventListener("resize", positionPalette);
+listen(window, "resize", positionPalette);
 customToggle.addEventListener("click", () => {
   paletteDetails.hidden = !paletteDetails.hidden;
   customToggle.setAttribute("aria-expanded", String(!paletteDetails.hidden));
@@ -280,6 +326,7 @@ removeButton.addEventListener("mousedown", (event) => event.preventDefault());
 removeButton.addEventListener("click", () => void editHighlights("delete"));
 shadow.querySelector(".toolbar").append(removeButton);
 function showPalette(rect) {
+  if (!extensionActive) return;
   removeButton.hidden = !editingIds.length;
   removeButton.querySelector("span").textContent =
     editingIds.length > 1
@@ -398,12 +445,14 @@ function annotationRangeValid(row, previews) {
   }
 }
 async function editHighlights(type, color) {
+  if (!extensionActive) return;
   if (
     adapter.identity() !== conversation ||
     paletteConversation !== conversation
   ) {
     dismissPalette();
-    await reload();
+    await reload().catch(reportError);
+    if (!extensionActive) return;
     notify("The page changed. Select the passage again.");
     return;
   }
@@ -437,9 +486,10 @@ async function editHighlights(type, color) {
     dismissPalette();
     getSelection()?.removeAllRanges();
     await reload();
+    if (!extensionActive) return;
     notify(type === "delete" ? "Highlight removed" : "Colour updated");
   } catch (error) {
-    notify(error.message);
+    reportError(error);
   }
 }
 function capture() {
@@ -469,13 +519,13 @@ function capture() {
     selectedScope = scopeKey(scopeForRange(range));
   } catch (error) {
     dismissPalette();
-    notify(error.message);
+    reportError(error);
     return;
   }
   editingIds = selectedHighlights(range);
   showPalette(range.getBoundingClientRect());
 }
-document.addEventListener("mouseup", (event) => {
+listen(document, "mouseup", (event) => {
   if (event.composedPath().includes(host)) return;
   capture();
   if (!getSelection()?.isCollapsed) return;
@@ -510,28 +560,30 @@ function dismissPalette() {
   paletteRect = null;
   paletteConversation = null;
 }
-document.addEventListener("keyup", (event) => {
+listen(document, "keyup", (event) => {
   if (event.key === "Escape") dismissPalette();
   else if (!event.composedPath().includes(host) && event.shiftKey) capture();
 });
-document.addEventListener(
-  "scroll",
+listen(
+  document, "scroll",
   (event) => {
     if (!event.composedPath().includes(host)) dismissPalette();
   },
   true,
 );
-addEventListener("blur", () => {
+listen(window, "blur", () => {
   if (paletteDetails.hidden) dismissPalette();
 });
 async function save(color = "yellow") {
+  if (!extensionActive) return;
   if (!isColor(color)) return;
   if (
     adapter.identity() !== conversation ||
     (paletteConversation && paletteConversation !== conversation)
   ) {
     dismissPalette();
-    await reload();
+    await reload().catch(reportError);
+    if (!extensionActive) return;
     notify("The page changed. Select the passage again.");
     return;
   }
@@ -581,6 +633,7 @@ async function save(color = "yellow") {
           "Could not save the highlight. Reload the extension and page.",
       );
     await reload();
+    if (!extensionActive) return;
     dismissPalette();
     selection?.removeAllRanges();
     notify(
@@ -589,16 +642,17 @@ async function save(color = "yellow") {
         : "Highlight saved, but the passage is ambiguous or unavailable.",
     );
   } catch (error) {
-    notify(error.message);
+    reportError(error);
   }
 }
 const customStyle = document.createElement("style");
 customStyle.dataset.phUi = "";
 document.documentElement.append(customStyle);
 const registered = new Set();
+const ownedHighlights = new Map();
 const updatePdfLayers = createPdfLayerTracker();
 function register() {
-  if (!supported) return;
+  if (!extensionActive || !supported) return;
   const previews = previewRoots();
   const groups = new Map(COLORS.map((color) => [highlightName(color), []]));
   const customColors = new Set();
@@ -624,13 +678,17 @@ function register() {
     if (!groups.has(name)) {
       CSS.highlights.delete(name);
       registered.delete(name);
+      ownedHighlights.delete(name);
     }
   for (const [name, validRanges] of groups) {
-    CSS.highlights.set(name, new Highlight(...validRanges));
+    const highlight = new Highlight(...validRanges);
+    CSS.highlights.set(name, highlight);
+    ownedHighlights.set(name, highlight);
     registered.add(name);
   }
 }
 function restore(root) {
+  if (!extensionActive) return;
   // One temporary index for all recovered passages, across provider boundaries.
   if (root === document.body && annotations.some((a) => a.recovery)) {
     const index = textIndex(root, adapter.previewSelector);
@@ -650,9 +708,7 @@ function restore(root) {
       else ranges.delete(a.id);
     }
     if (statusChanged)
-      browser.runtime
-        .sendMessage({ type: "recovery-status", conversation })
-        .catch(() => {});
+      sendStatus("recovery-status");
   }
   const id = adapter.messageId(root);
   const candidates =
@@ -676,6 +732,7 @@ function restore(root) {
   }
 }
 function restoreWithoutIdentity() {
+  if (!extensionActive) return;
   const messages = annotations.filter(
     (a) => a.scope === "message" && !a.recovery,
   );
@@ -718,6 +775,7 @@ function restoreWithoutIdentity() {
   }
 }
 function restoreSources() {
+  if (!extensionActive) return;
   const previous = JSON.stringify([...sourceStatuses]);
   sourceStatuses.clear();
   const groups = new Map();
@@ -749,11 +807,10 @@ function restoreSources() {
     }
   }
   if (previous !== JSON.stringify([...sourceStatuses]))
-    browser.runtime
-      .sendMessage({ type: "source-status", conversation })
-      .catch(() => {});
+    sendStatus("source-status");
 }
 async function reload() {
+  if (!extensionActive) return;
   const token = ++generation;
   const next = adapterFor();
   const identity = next.identity();
@@ -793,6 +850,7 @@ async function reload() {
 const dirty = new Set();
 let timer;
 const observer = new MutationObserver((records) => {
+  if (!extensionActive) return;
   for (const record of records) {
     if (record.target === host || host.contains(record.target)) continue;
     dirty.add(adapter.root(record.target));
@@ -811,23 +869,28 @@ const observer = new MutationObserver((records) => {
   if (timer) return;
   timer = setTimeout(() => {
     timer = null;
-    if (adapter.identity() !== conversation) {
+    if (!extensionActive) return;
+    try {
+      if (adapter.identity() !== conversation) {
+        dirty.clear();
+        void reload().catch(reportError);
+        return;
+      }
+      for (const a of annotations)
+        if (!validRange(ranges.get(a.id), a.anchor.exact)) ranges.delete(a.id);
+      for (const root of dirty) if (root.isConnected) restore(root);
+      // Page-scoped selections can span several provider messages.
+      if (
+        annotations.some((a) => a.scope === "page" || a.scope === "conversation")
+      )
+        restore(document.body);
+      restoreWithoutIdentity();
+      restoreSources();
       dirty.clear();
-      void reload();
-      return;
+      register();
+    } catch (error) {
+      reportError(error);
     }
-    for (const a of annotations)
-      if (!validRange(ranges.get(a.id), a.anchor.exact)) ranges.delete(a.id);
-    for (const root of dirty) if (root.isConnected) restore(root);
-    // Page-scoped selections can span several provider messages.
-    if (
-      annotations.some((a) => a.scope === "page" || a.scope === "conversation")
-    )
-      restore(document.body);
-    restoreWithoutIdentity();
-    restoreSources();
-    dirty.clear();
-    register();
   }, 150);
 });
 observer.observe(document.body, {
@@ -847,11 +910,12 @@ observer.observe(document.body, {
   ],
 });
 browser.storage.onChanged.addListener((changes, area) => {
-  if (area !== "local") return;
-  if (changes[keyFor(conversation)]) void reload();
+  if (!extensionActive || area !== "local") return;
+  if (changes[keyFor(conversation)]) void reload().catch(reportError);
   if (changes[SAVED_COLORS_KEY] && !palette.hidden) void refreshSavedColors();
 });
 onMessage((msg) => {
+  if (!extensionActive) return Promise.resolve({ ok: false, reason: "Glint was reloaded. Refresh this page to highlight again." });
   if (msg.type === "source-link-match") {
     if (
       !supported ||
@@ -929,7 +993,7 @@ onMessage((msg) => {
   }
   if (msg.type === "navigate") {
     dismissPalette();
-    return reload();
+    return reload().catch((error) => { reportError(error); return { ok: false, reason: error.message }; });
   }
   if (msg.type === "context")
     return Promise.resolve({
@@ -941,7 +1005,8 @@ onMessage((msg) => {
     });
   if (msg.type === "scroll")
     return (async () => {
-      await reload();
+      await reload().catch(reportError);
+      if (!extensionActive) return { ok: false, reason: "Glint was reloaded. Refresh this page to highlight again." };
       const range = ranges.get(msg.id);
       if (!range) {
         const reason =
@@ -966,13 +1031,13 @@ onMessage((msg) => {
       return { ok: true };
     })();
 });
-addEventListener("popstate", () => void reload());
-void reload().catch((error) => notify(error.message));
+listen(window, "popstate", () => void reload().catch(reportError));
+void reload().catch(reportError);
 
-addEventListener("pagehide", () => {
+listen(window, "pagehide", () => {
   dismissPalette();
   updatePdfLayers([]);
 });
-addEventListener("pageshow", (event) => {
+listen(window, "pageshow", (event) => {
   if (event.persisted) register();
 });

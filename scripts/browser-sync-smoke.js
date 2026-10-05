@@ -251,6 +251,19 @@ async function chromium(extension) {
     evaluate,
     send: (msg) =>
       evaluate(`chrome.runtime.sendMessage(${JSON.stringify(msg)})`),
+    async organise(message) {
+      const { targetId } = await command("Target.createTarget", { url: `chrome-extension://${extensionId}/sidebar.html?popup` });
+      const { sessionId: organisationSession } = await command("Target.attachToTarget", { targetId, flatten: true });
+      try {
+        await until(async () => {
+          const result = await command("Runtime.evaluate", { expression: "typeof chrome.runtime.sendMessage === 'function' && document.readyState === 'complete'", returnByValue: true }, organisationSession);
+          return result.result?.value === true;
+        });
+        const result = await command("Runtime.evaluate", { expression: `chrome.runtime.sendMessage(${JSON.stringify(message)})`, awaitPromise: true, returnByValue: true, userGesture: true }, organisationSession);
+        if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
+        return result.result.value;
+      } finally { await command("Target.closeTarget", { targetId }); }
+    },
     async openSource() {
       await command("Target.createTarget", { url: sourceURL });
     },
@@ -542,6 +555,26 @@ try {
   console.log(
     "PASS: saved custom colour appears in the other browser; deletion syncs without changing the highlight.",
   );
+  const created = await helium.organise({ type: "organisation", action: "create", name: "Cross-browser research", description: "R1 metadata fixture" });
+  assert.equal(created.ok, true, JSON.stringify(created));
+  const collectionId = created.collection.id;
+  assert.equal((await helium.organise({ type: "organisation", action: "membership", conversation: row.conversation,
+    highlightId: row.id, collectionId, active: true })).ok, true);
+  const context = { capturedAt: 1, method: "generic", status: "partial", before: "Available context", truncated: [] };
+  assert.equal((await zen.send({ type: "update", conversation: row.conversation, id: row.id, context, archived: true })).ok, true);
+  for (const browser of [helium, zen, helium]) assert.equal((await browser.send({ type: "sync-now" })).status.error, "");
+  const zenOrganisation = await zen.evaluate('browser.storage.local.get(["glint-collections-v1","glint-memberships-v1"])');
+  assert.equal(zenOrganisation["glint-collections-v1"].some((c) => c.id === collectionId), true);
+  assert.equal(zenOrganisation["glint-memberships-v1"].some((m) => m.collectionId === collectionId && m.active), true);
+  const heliumRows = await helium.evaluate(`chrome.storage.local.get(${JSON.stringify(key)})`);
+  assert.deepEqual(heliumRows[key].find((r) => r.id === row.id).context, context);
+  assert.equal(heliumRows[key].find((r) => r.id === row.id).archived, true);
+  assert.equal((await helium.organise({ type: "organisation", action: "delete", id: collectionId })).ok, true);
+  for (const browser of [helium, zen]) assert.equal((await browser.send({ type: "sync-now" })).status.error, "");
+  const removedOrganisation = await zen.evaluate('browser.storage.local.get(["glint-collections-v1","glint-memberships-v1"])');
+  assert.equal(removedOrganisation["glint-collections-v1"].find((c) => c.id === collectionId).deleted, true);
+  assert.equal(removedOrganisation["glint-memberships-v1"].find((m) => m.collectionId === collectionId).active, false);
+  console.log("PASS: installed Zen/Helium R1 context/archive sync, collection membership and collection-deletion propagation.");
   // Terminate the source browser before the destination retrieves its data.
   zen.close();
   response = await helium.send({ type: "sync-now" });

@@ -1,3 +1,5 @@
+import { COLLECTIONS_KEY, MEMBERSHIPS_KEY, ORGANISATION_BACKUP_KEY, ensureOrganisationMigration, validateOrganisationFields } from "./organisation-data.js";
+import { organisationChanges, removeHighlightMemberships } from "./organisation-service.js";
 import { keyFor, readConversation, LIBRARY_KEY, summarize } from "./storage.js";
 import { isColor } from "./colors.js";
 import { browser, onMessage } from "./browser.js";
@@ -126,6 +128,7 @@ onMessage((msg, sender) => {
   if (
     ![
       "save",
+      "organisation",
       "saved-colors",
       "delete-saved-color",
       "update",
@@ -149,6 +152,17 @@ onMessage((msg, sender) => {
     }));
   const task = serial(async () => {
     await ensureIdentityMigration(browser.storage.local);
+    if (msg.type === "organisation") {
+      if (!syncUI(sender) || sender?.url?.split("?")[0] !== browser.runtime.getURL("sidebar.html"))
+        throw new Error("Organise highlights from Glint’s popup or sidebar.");
+      const result = await organisationChanges(browser.storage.local, msg);
+      if (Object.keys(result.changes).length) {
+        await ensureOrganisationMigration(browser.storage.local);
+        await sync.commit(result.changes);
+      }
+      const { changes: _changes, ...response } = result;
+      return response;
+    }
     if (msg.type === "delete-saved-color") {
       const [color] = customColors([msg.color]);
       if (!color) throw new Error("Invalid custom colour");
@@ -217,19 +231,28 @@ onMessage((msg, sender) => {
       )
         throw new Error("Open Export & transfer from Glint.");
       if (msg.type === "export") {
+        if (msg.beforeOrganisation) {
+          const snapshot = (await browser.storage.local.get(ORGANISATION_BACKUP_KEY))[ORGANISATION_BACKUP_KEY];
+          if (!snapshot) throw new Error("No pre-upgrade backup is needed yet. Download a current Glint backup instead.");
+          return { backup: createBackup(snapshot.data) };
+        }
         const data = await browser.storage.local.get(
           typeof msg.conversation === "string" && msg.conversation
             ? keyFor(msg.conversation)
             : null,
         );
+        if (msg.conversation) Object.assign(data, await browser.storage.local.get([COLLECTIONS_KEY, MEMBERSHIPS_KEY]));
         return { backup: createBackup(data) };
       }
       // Validate before reading/writing. One queued storage write also updates the library index.
       const merge = await importChanges(msg.backup, () =>
         browser.storage.local.get(null),
       );
-      if (merge.added) await sync.commit(merge.changes);
-      return { added: merge.added, skipped: merge.skipped };
+      if (Object.keys(merge.changes).length) {
+        if (msg.backup.version === 4) await ensureOrganisationMigration(browser.storage.local);
+        await sync.commit(merge.changes);
+      }
+      return { added: merge.added, skipped: merge.skipped, collectionsAdded: merge.collectionsAdded, membershipsAdded: merge.membershipsAdded };
     }
     if (msg.type === "library") {
       return { summaries: await librarySummaries() };
@@ -250,8 +273,10 @@ onMessage((msg, sender) => {
       rows.push(
         validateBackup({
           format: "glint-backup",
-          version: 3,
+          version: 4,
           annotations: [a],
+          collections: [],
+          memberships: [],
         })[0],
       );
     } else {
@@ -267,10 +292,16 @@ onMessage((msg, sender) => {
           rows[i].color = msg.color;
         }
         if (typeof msg.note === "string") rows[i].note = msg.note;
+        if (msg.context !== undefined || msg.archived !== undefined) {
+          if (!syncUI(sender)) throw new Error("Edit organisation data from Glint.");
+          Object.assign(rows[i], validateOrganisationFields(msg));
+          await ensureOrganisationMigration(browser.storage.local);
+        }
       }
     }
     const index = (await browser.storage.local.get(LIBRARY_KEY))[LIBRARY_KEY];
     const changes = { [keyFor(msg.conversation)]: rows };
+    if (msg.type === "delete") await removeHighlightMemberships(browser.storage.local, changes, msg.conversation, msg.id);
     const appliedColor = msg.type === "save" ? msg.annotation.color : msg.color;
     if (customColors([appliedColor]).length) {
       changes[SAVED_COLORS_KEY] = customColors([
@@ -292,6 +323,7 @@ onMessage((msg, sender) => {
     if (
       [
         "save",
+        "organisation",
         "update",
         "delete",
         "import",

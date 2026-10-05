@@ -1,3 +1,4 @@
+import { COLLECTIONS_KEY, MEMBERSHIPS_KEY, hasOrganisation, validateOrganisationFields, validateOrganisation, membershipId } from "./organisation-data.js";
 import { isColor } from "./colors.js";
 import { keyFor, LIBRARY_KEY, summarize } from "./storage.js";
 import { normalizeAnnotation } from "./identity-migration.js";
@@ -10,10 +11,15 @@ export function createBackup(data) {
   const annotations = Object.entries(data)
     .filter(([key]) => key.startsWith("annotations:"))
     .flatMap(([, rows]) => rows);
+  const references = new Set(annotations.map((row) => JSON.stringify([row.conversation, row.id])));
+  const memberships = (data[MEMBERSHIPS_KEY] || []).filter((row) => references.has(JSON.stringify([row.conversation, row.highlightId])));
+  const collections = data[COLLECTIONS_KEY] || [];
+  const organisation = annotations.some(hasOrganisation) || collections.length || memberships.length;
   return {
     format: FORMAT,
+    ...(organisation ? { collections, memberships } : {}),
     // Older Glint versions must not discard the conservative recovery policy.
-    version: annotations.some(needsSourceSchema)
+    version: organisation ? 4 : annotations.some(needsSourceSchema)
       ? 3
       : annotations.some((row) => row.recovery)
         ? 2
@@ -26,10 +32,12 @@ export function createBackup(data) {
 export function validateBackup(backup) {
   if (
     backup?.format !== FORMAT ||
-    ![1, 2, 3].includes(backup.version) ||
+    ![1, 2, 3, 4].includes(backup.version) ||
     !Array.isArray(backup.annotations)
   )
     throw new Error("Choose a Glint JSON backup (version 1, 2 or 3).");
+  if (backup.version < 4 && (backup.collections !== undefined || backup.memberships !== undefined))
+    throw new Error("Organisation data needs a version 4 Glint backup.");
   if (
     backup.annotations.length > 20000 ||
     new TextEncoder().encode(JSON.stringify(backup)).length > MAX_BACKUP_BYTES
@@ -37,7 +45,7 @@ export function validateBackup(backup) {
     throw new Error(
       "This backup exceeds the import limit (10 MB or 20,000 highlights).",
     );
-  return backup.annotations.map((row, index) => {
+  const annotations = backup.annotations.map((row, index) => {
     const invalid = () => {
       throw new Error(
         `Highlight ${index + 1} is invalid. Nothing was imported.`,
@@ -61,7 +69,8 @@ export function validateBackup(backup) {
       !isColor(row.color) ||
       !["page", "message", "document", "conversation"].includes(row.scope) ||
       !validSource(row) ||
-      (needsSourceSchema(row) && backup.version !== 3) ||
+      (needsSourceSchema(row) && backup.version < 3) ||
+      (hasOrganisation(row) && backup.version < 4) ||
       !(row.messageId === null || typeof row.messageId === "string") ||
       !Number.isFinite(row.createdAt) ||
       row.createdAt < 0 ||
@@ -105,6 +114,7 @@ export function validateBackup(backup) {
       invalid();
     // Copy the storage schema explicitly; never merge arbitrary imported object properties.
     const normalized = normalizeAnnotation({
+      ...validateOrganisationFields(row),
       id: row.id,
       conversation: row.conversation,
       provider: row.provider,
@@ -146,6 +156,18 @@ export function validateBackup(backup) {
     if (!validSource(normalized)) invalid();
     return normalized;
   });
+  if (backup.version === 4) validateBackupOrganisation(backup, annotations);
+  return annotations;
+}
+
+function validateBackupOrganisation(backup, annotations) {
+  const metadata = validateOrganisation(backup, backup.annotations);
+  const remap = new Map(backup.annotations.map((row, index) => [JSON.stringify([row.conversation, row.id]), annotations[index].conversation]));
+  const memberships = metadata.memberships.map((row) => {
+    const conversation = remap.get(JSON.stringify([row.conversation, row.highlightId]));
+    return { ...row, conversation, id: membershipId(conversation, row.highlightId, row.collectionId) };
+  });
+  return validateOrganisation({ ...backup, memberships }, annotations);
 }
 
 export async function importChanges(backup, readAll) {
@@ -168,12 +190,44 @@ export async function importChanges(backup, readAll) {
     ids.get(key).add(row.id);
     added++;
   }
+  let collectionsAdded = 0, membershipsAdded = 0;
+  if (backup.version === 4) {
+    const incoming = validateBackupOrganisation(backup, imported);
+    const collections = [...(data[COLLECTIONS_KEY] || [])];
+    const memberships = [...(data[MEMBERSHIPS_KEY] || [])];
+    const map = new Map();
+    for (const row of incoming.collections) {
+      let id = row.id;
+      const existing = collections.find((item) => item.id === id);
+      if (existing && (existing.name !== row.name || existing.description !== row.description || existing.deleted !== row.deleted)) {
+        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([row.id, row.name, row.description, row.deleted])));
+        id = "import-" + [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+      }
+      map.set(row.id, id);
+      if (!collections.some((item) => item.id === id)) {
+        collections.push({ ...row, id });
+        collectionsAdded++;
+      }
+    }
+    const membershipIds = new Set(memberships.map((row) => row.id));
+    for (const row of incoming.memberships) {
+      const collectionId = map.get(row.collectionId);
+      const id = membershipId(row.conversation, row.highlightId, collectionId);
+      if (!membershipIds.has(id)) {
+        memberships.push({ ...row, id, collectionId });
+        membershipIds.add(id);
+        membershipsAdded++;
+      }
+    }
+    if (collectionsAdded) changes[COLLECTIONS_KEY] = collections;
+    if (membershipsAdded) changes[MEMBERSHIPS_KEY] = memberships;
+  }
   if (added)
     changes[LIBRARY_KEY] = Object.entries({ ...data, ...changes })
       .filter(([key]) => key.startsWith("annotations:"))
       .map(([key, rows]) => summarize(key.slice("annotations:".length), rows))
       .filter(Boolean);
-  return { changes, added, skipped };
+  return { changes, added, skipped, collectionsAdded, membershipsAdded };
 }
 
 const markdown = (text) =>

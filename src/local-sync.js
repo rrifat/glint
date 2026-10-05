@@ -1,3 +1,4 @@
+import { COLLECTIONS_KEY, MEMBERSHIPS_KEY, organisationFields, hasOrganisation, validateCollection, validateMembership, ensureOrganisationMigration } from "./organisation-data.js";
 import { keyFor, LIBRARY_KEY, summarize } from "./storage.js";
 import { validateBackup } from "./transfer.js";
 import { needsSourceSchema } from "./sources.js";
@@ -11,8 +12,10 @@ const bytes = (value) => new TextEncoder().encode(JSON.stringify(value)).length;
 function checked(row) {
   const normalized = validateBackup({
     format: "glint-backup",
-    version: 3,
+    version: 4,
     annotations: [row],
+    collections: [],
+    memberships: [],
   })[0];
   if (bytes(normalized) > 96 * 1024)
     throw new Error(
@@ -69,8 +72,11 @@ export function createLocalSync(browser, serial) {
       protocol: 1,
       annotationSchema: 3,
       paletteSchema: 1,
+      organisationSchema: 1,
       ...message,
     });
+    if (result?.organisationSchema !== 1 && message.operations?.some((op) => op.kind.startsWith("organisation-") || (op.row && hasOrganisation(op.row))))
+      throw new Error("Update Glint for Mac to sync context and collections. Pending changes remain saved locally.");
     if (
       result?.paletteSchema !== 1 &&
       message.operations?.some((op) => op.kind.startsWith("palette-"))
@@ -136,7 +142,22 @@ export function createLocalSync(browser, serial) {
     changes[pendingKey(op)] = { op, kind, color };
     s.pending.push({ op, color });
   }
+  const organisationKeys = [[COLLECTIONS_KEY, "collection"], [MEMBERSHIPS_KEY, "membership"]];
+  const organisationMeta = (entity) => `glint-organisation-revisions:${entity}`;
+  function checkedMetadata(entity, row) {
+    const checked = entity === "collection" ? validateCollection(row) : validateMembership(row);
+    if (bytes(checked) > 96 * 1024) throw new Error("Organisation record exceeds the local-sync limit.");
+    return checked;
+  }
+  function enqueueMetadata(s, changes, entity, row, base, seed = false) {
+    const op = crypto.randomUUID();
+    changes[pendingKey(op)] = { op, kind: seed ? "organisation-seed" : "organisation-edit", entity, row: checkedMetadata(entity, row), base };
+    s.pending.push({ op, entity, id: row.id });
+  }
   async function commit(changes) {
+    if (Object.hasOwn(changes, COLLECTIONS_KEY) || Object.hasOwn(changes, MEMBERSHIPS_KEY) ||
+        Object.entries(changes).some(([key, rows]) => key.startsWith("annotations:") && rows.some(hasOrganisation)))
+      await ensureOrganisationMigration(storage);
     const s = await state();
     if (!s?.enabled) return storage.set(changes);
     for (const [key, rows] of Object.entries(changes)) {
@@ -149,8 +170,8 @@ export function createLocalSync(browser, serial) {
       for (const row of rows) {
         const before = old.get(row.id);
         old.delete(row.id);
-        const fields = ["note", "color"].filter(
-          (field) => before?.[field] !== row[field],
+        const fields = ["note", "color", ...organisationFields].filter(
+          (field) => JSON.stringify(before?.[field]) !== JSON.stringify(row[field]),
         );
         if (before && !fields.length) continue; // Navigation metadata stays local; no sync echo.
         enqueue(
@@ -168,6 +189,20 @@ export function createLocalSync(browser, serial) {
         revisions[row.id] ??= 0;
       }
       changes[metaKey(key.slice(12))] = revisions;
+    }
+    for (const [key, entity] of organisationKeys) {
+      if (!Object.hasOwn(changes, key)) continue;
+      const old = new Map((await read(key, [])).map((row) => [row.id, row]));
+      const revisions = Object.assign(Object.create(null), await read(organisationMeta(entity), {}));
+      for (const row of changes[key]) {
+        const before = old.get(row.id);
+        old.delete(row.id);
+        if (JSON.stringify(before) === JSON.stringify(row)) continue;
+        enqueueMetadata(s, changes, entity, row, revisions[row.id] || 0, !before);
+        revisions[row.id] ??= 0;
+      }
+      if (old.size) throw new Error("Organisation removals must retain deletion markers.");
+      changes[organisationMeta(entity)] = revisions;
     }
     if (Object.hasOwn(changes, SAVED_COLORS_KEY)) {
       const before = new Set(await palette());
@@ -198,6 +233,22 @@ export function createLocalSync(browser, serial) {
         if (!s.pending.some((item) => item.color === color))
           enqueueColor(s, changes, "palette-seed", color);
       s.paletteBootstrapped = true;
+      changes[SYNC_KEY] = s;
+      await storage.set(changes);
+    }
+    if (!s.organisationBootstrapped) {
+      let complete = true;
+      for (const [key, entity] of organisationKeys) {
+        const revisions = Object.assign(Object.create(null), await read(organisationMeta(entity), {}));
+        for (const row of await read(key, [])) {
+          if (Object.hasOwn(revisions, row.id)) continue;
+          if (s.pending.length >= 25) { complete = false; break; }
+          enqueueMetadata(s, changes, entity, row, 0, true);
+          revisions[row.id] = 0;
+        }
+        changes[organisationMeta(entity)] = revisions;
+      }
+      s.organisationBootstrapped = complete;
       changes[SYNC_KEY] = s;
       await storage.set(changes);
     }
@@ -252,14 +303,15 @@ export function createLocalSync(browser, serial) {
   async function apply(result, sent) {
     const s = await state();
     const paletteChanges = result.paletteChanges ?? [];
+    const organisationChanges = result.organisationChanges ?? [];
     if (
       !s ||
       s.database !== result.database ||
       !Number.isSafeInteger(result.cursor) ||
       result.cursor < s.cursor ||
       !Array.isArray(result.changes) ||
-      !Array.isArray(paletteChanges) ||
-      result.changes.length + paletteChanges.length > 5 ||
+      !Array.isArray(paletteChanges) || !Array.isArray(organisationChanges) ||
+      result.changes.length + paletteChanges.length + organisationChanges.length > 5 ||
       JSON.stringify(result.ack) !==
         JSON.stringify(sent.operations.map((op) => op.op))
     )
@@ -300,7 +352,10 @@ export function createLocalSync(browser, serial) {
         if (index >= 0) changes[key].splice(index, 1);
       } else if (index >= 0) {
         const local = changes[key][index];
+        const preserved = { ...local };
+        for (const field of organisationFields) delete preserved[field];
         changes[key][index] = {
+          ...preserved,
           ...row,
           url: local.url,
           title: local.title,
@@ -326,6 +381,25 @@ export function createLocalSync(browser, serial) {
       }
       changes[SAVED_COLORS_KEY] = [...colors];
     }
+    for (const item of organisationChanges) {
+      const key = organisationKeys.find(([, entity]) => entity === item.entity)?.[0];
+      if (!key || !Number.isSafeInteger(item.rev) || item.rev <= 0 || item.rev > result.cursor)
+        throw new Error("Invalid shared organisation revision");
+      const row = checkedMetadata(item.entity, item.row);
+      const mk = organisationMeta(item.entity);
+      changes[key] ??= await read(key, []);
+      changes[mk] ??= Object.assign(Object.create(null), await read(mk, {}));
+      const local = changes[key].find((r) => r.id === row.id);
+      if (local && !Object.hasOwn(changes[mk], row.id)) {
+        enqueueMetadata(s, changes, item.entity, local, 0, true);
+        changes[mk][row.id] = 0;
+      }
+      if (s.pending.some((p) => p.entity === item.entity && p.id === row.id)) continue;
+      const index = changes[key].findIndex((r) => r.id === row.id);
+      if (index < 0) changes[key].push(row);
+      else changes[key][index] = row;
+      changes[mk][row.id] = item.rev;
+    }
     const library = await read(LIBRARY_KEY, null);
     if (library && touched.size) {
       changes[LIBRARY_KEY] = library.filter(
@@ -344,10 +418,12 @@ export function createLocalSync(browser, serial) {
     if (!s.pending.length && !s.bootstrap.length && !s.more)
       s.lastSync = Date.now();
     changes[SYNC_KEY] = s;
+    if (organisationChanges.length || result.changes.some((item) => hasOrganisation(item.row)))
+      await ensureOrganisationMigration(storage);
     // Persist received records/cursor/acks together; stale outgoing keys are harmless.
     await storage.set(changes);
     if (ack.size) await storage.remove([...ack].map(pendingKey));
-    return s.pending.length || s.bootstrap.length || s.more;
+    return s.pending.length || s.bootstrap.length || !s.organisationBootstrapped || s.more;
   }
   function run() {
     if (flight) return flight;

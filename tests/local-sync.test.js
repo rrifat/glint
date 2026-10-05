@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { mkdtemp, copyFile, writeFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -674,3 +674,49 @@ test(
     assert.deepEqual(target.data[SAVED_COLORS_KEY], ["#aabbcc"]);
   },
 );
+
+test("R1 context/archive and independent collection memberships survive sync, removals, replay and old clients", { skip: !nativeTest }, async () => {
+  const { COLLECTIONS_KEY: C, MEMBERSHIPS_KEY: M, membershipId } = await import("../src/organisation-data.js");
+  const f = await fixture();
+  const a = client(f.call, { "annotations:web:https://example.com/": [row()] });
+  const b = client(f.call);
+  await a.connect(); await a.sync.run(); await b.connect(); await b.sync.run();
+  const c = { id: "research", name: "Research", description: "Notes", updatedAt: 1, deleted: false };
+  const m = { id: membershipId(row().conversation, "one", c.id), conversation: row().conversation, highlightId: "one", collectionId: c.id, active: true, updatedAt: 1 };
+  const context = { capturedAt: 1, method: "generic", status: "partial", before: "Before", truncated: [] };
+  await a.serial(() => a.sync.commit({ [C]: [c], [M]: [m], "annotations:web:https://example.com/": [{ ...row(), context, archived: true }] }));
+  await a.sync.run(); await b.sync.run();
+  const backupPath = join(f.root, "highlights.sqlite.before-organisation.sqlite");
+  await stat(backupPath);
+  const backupRows = execFileSync("sqlite3", [backupPath, "SELECT COUNT(*) FROM records;"], { encoding: "utf8" }).trim();
+  assert.equal(backupRows,"1");
+  assert.notEqual(execFileSync("sqlite3", [backupPath, "SELECT value FROM meta WHERE key='schema';"], { encoding: "utf8" }).trim(), "4");
+  assert.deepEqual(b.data[C],[c]); assert.deepEqual(b.data[M],[m]);
+  assert.deepEqual(b.data["annotations:web:https://example.com/"][0].context,context);
+  assert.equal(b.data["annotations:web:https://example.com/"][0].archived,true);
+  await b.serial(() => b.sync.commit({ [M]: [{ ...m, active: false, updatedAt: 2 }] }));
+  await b.sync.run(); await a.sync.run();
+  assert.equal(a.data[M][0].active,false);
+  a.restart(); await a.sync.run(); await b.sync.run();
+  assert.equal(b.data[M][0].active,false);
+  const legacy = await f.call({ client: "old", cursor: 0, operations: [], annotationSchema: 3, paletteSchema: 1 });
+  assert.equal(legacy.ok,false); assert.match(legacy.error,/context and collections/);
+  const modern = await f.call({ client: "new", cursor: 0, operations: [], annotationSchema: 3, paletteSchema: 1, organisationSchema: 1 });
+  assert.equal(modern.ok,true);
+  const seed = await f.call({ client: "stale", cursor: modern.cursor, operations: [{ op: "stale-membership", kind: "organisation-seed", entity: "membership", row: m, base: 0 }], annotationSchema: 3, paletteSchema: 1, organisationSchema: 1 });
+  assert.equal(seed.ok,true);
+  await b.sync.run(); assert.equal(b.data[M][0].active,false);
+  const conflicts = await f.call({ command: "conflicts", client: "new", after: 0, annotationSchema: 3, paletteSchema: 1, organisationSchema: 1 });
+  assert.ok(conflicts.conflicts.some((item) => item.row.organisationEntity === "membership"));
+});
+
+test("an older helper keeps new organisation operations durable and explains the update", async () => {
+  const { COLLECTIONS_KEY: C } = await import("../src/organisation-data.js");
+  const a = client(async (request) => ({ ok: true, protocol: 1, annotationSchema: 3, paletteSchema: 1, database: "old", cursor: 0, changes: [], ack: request.operations.map((op) => op.op) }));
+  await a.connect();
+  await a.serial(() => a.sync.commit({ [C]: [{ id: "c", name: "Research", description: "", updatedAt: 1, deleted: false }] }));
+  const result = await a.sync.run();
+  assert.match(result.error,/Update Glint for Mac/);
+  assert.equal(a.data[C][0].name,"Research");
+  assert.equal(result.pending,1);
+});

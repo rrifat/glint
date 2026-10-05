@@ -46,6 +46,8 @@ func validate(_ row: [String: Any]) throws {
             options: .regularExpression) != nil,
         try json(row).utf8.count <= maxRow
     else { try fail("Invalid or oversized highlight (maximum 96 KiB)") }
+    if let archived = row["archived"] { guard archived is Bool else { try fail("Invalid archive state") } }
+    if let context = row["context"] { try validateContext(context) }
     let scope = row["scope"] as? String ?? ""
     if scope == "document" {
         guard row["provider"] as? String == "chatgpt", row["messageId"] is NSNull,
@@ -71,9 +73,44 @@ func validate(_ row: [String: Any]) throws {
         }
     }
 }
+func validateContext(_ value: Any) throws {
+    guard let c = value as? [String: Any], let captured = c["capturedAt"] as? Double,
+        captured.isFinite, captured >= 0, captured <= 8640000000000000, captured.rounded() == captured,
+        ["generic", "provider", "document"].contains(c["method"] as? String ?? ""),
+        ["complete", "partial", "missing"].contains(c["status"] as? String ?? ""),
+        let truncated = c["truncated"] as? [String],
+        truncated.allSatisfy({ ["heading", "before", "after", "question", "location"].contains($0) })
+    else { try fail("Invalid context snapshot") }
+    for (field, limit) in [("heading", 1000), ("before", 1000), ("after", 1000), ("question", 2000), ("location", 1000)] {
+        if let value = c[field] {
+            guard let text = value as? String, text.unicodeScalars.count <= limit else { try fail("Oversized context snapshot") }
+        }
+    }
+}
+func validateMetadata(_ row: [String: Any], entity: String) throws {
+    _ = try string(row, "id")
+    guard let updated = row["updatedAt"] as? Double, updated.isFinite,
+        updated >= 0, updated <= 8640000000000000, updated.rounded() == updated,
+        try json(row).utf8.count <= maxRow else { try fail("Invalid organisation timestamp") }
+    if entity == "collection" {
+        guard let name = row["name"] as? String, !name.isEmpty,
+            name == name.trimmingCharacters(in: .whitespacesAndNewlines), name.unicodeScalars.count <= 160,
+            let description = row["description"] as? String, description.unicodeScalars.count <= 2000,
+            row["deleted"] is Bool else { try fail("Invalid collection") }
+    } else {
+        let conversation = try string(row, "conversation"), highlight = try string(row, "highlightId"), collection = try string(row, "collectionId")
+        // Compare decoded IDs: JSON escaping differs between Swift and JavaScript.
+        guard let encoded = (row["id"] as? String)?.data(using: .utf8),
+            let ids = try JSONSerialization.jsonObject(with: encoded) as? [String],
+            ids == [conversation, highlight, collection], row["active"] is Bool
+        else { try fail("Invalid collection membership") }
+    }
+}
 final class Database {
     var db: OpaquePointer?
+    let path: String
     init(_ path: String) throws {
+        self.path = path
         try FileManager.default.createDirectory(
             at: URL(fileURLWithPath: path).deletingLastPathComponent(),
             withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -91,7 +128,7 @@ final class Database {
             try run(
                 "INSERT OR IGNORE INTO meta VALUES ('schema','1'),('seq','0'),('database',?)",
                 [UUID().uuidString])
-            guard ["1", "2", "3"].contains(try scalar("SELECT value FROM meta WHERE key='schema'"))
+            guard ["1", "2", "3", "4"].contains(try scalar("SELECT value FROM meta WHERE key='schema'"))
             else {
                 try fail("Unsupported database version")
             }
@@ -106,6 +143,9 @@ final class Database {
             try run(
                 "CREATE TABLE IF NOT EXISTS conflicts (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, row TEXT NOT NULL, reason TEXT NOT NULL)"
             )
+            try run("CREATE TABLE IF NOT EXISTS organisation (key TEXT PRIMARY KEY, entity TEXT NOT NULL, row TEXT NOT NULL, rev INTEGER NOT NULL, writer TEXT NOT NULL)")
+            try run("CREATE INDEX IF NOT EXISTS organisation_revision ON organisation(rev)")
+            try run("CREATE TABLE IF NOT EXISTS annotation_fields (key TEXT NOT NULL, field TEXT NOT NULL, rev INTEGER NOT NULL, writer TEXT NOT NULL, PRIMARY KEY(key,field))")
             try run("COMMIT")
         } catch {
             try? run("ROLLBACK")
@@ -159,6 +199,29 @@ final class Database {
     func apply(_ op: [String: Any], client: String) throws {
         let id = try string(op, "op")
         let kind = try string(op, "kind")
+        if ["organisation-seed", "organisation-edit"].contains(kind) {
+            guard let entity = op["entity"] as? String, ["collection", "membership"].contains(entity),
+                let incoming = op["row"] as? [String: Any], let base = op["base"] as? Int, base >= 0
+            else { try fail("Invalid organisation operation") }
+            try validateMetadata(incoming, entity: entity)
+            let digest = SHA256.hash(data: Data((client + (try json(op))).utf8)).map { String(format: "%02x", $0) }.joined()
+            if let previous = try query("SELECT digest FROM applied WHERE id=?", [id]).first {
+                guard previous["digest"] == digest else { try fail("Operation ID reused with different data") }
+                return
+            }
+            let key = try json([entity, incoming["id"]!])
+            let existing = try query("SELECT * FROM organisation WHERE key=?", [key]).first
+            let differs = try existing.map { try $0["row"]! != json(incoming) } ?? true
+            if let existing, differs,
+                (kind == "organisation-seed" || (Int(existing["rev"]!)! > base && existing["writer"] != client)) {
+                // Preserve a whole entity conflict; memberships are independent entities.
+                try preserve(id, incoming.merging(["organisationEntity": entity]) { _, new in new }, "Concurrent organisation changes: incoming data retained for review")
+            } else if differs {
+                try run("INSERT OR REPLACE INTO organisation VALUES(?,?,?,?,?)", [key, entity, try json(incoming), String(try next()), client])
+            }
+            try run("INSERT INTO applied VALUES(?,?)", [id, digest])
+            return
+        }
         if ["palette-seed", "palette-add", "palette-delete"].contains(kind) {
             guard let color = op["color"] as? String,
                 color.range(of: "^#[0-9a-f]{6}$", options: .regularExpression) != nil
@@ -214,8 +277,11 @@ final class Database {
         } else if existing == nil {
             noteRev = rev
             colorRev = rev
+            for field in ["context", "archived"] {
+                try run("INSERT OR REPLACE INTO annotation_fields VALUES(?,?,?,?)", [key, field, String(rev), client])
+            }
         } else if kind == "seed" {
-            let fields = ["note", "color", "anchor", "scope", "messageId", "recovery", "source"]
+            let fields = ["note", "color", "anchor", "scope", "messageId", "recovery", "source", "context", "archived"]
             if try fields.contains(where: {
                 try json(row[$0] ?? NSNull()) != json(incoming[$0] ?? NSNull())
             }) {
@@ -223,14 +289,15 @@ final class Database {
             }
         } else {
             guard let fields = op["fields"] as? [String], !fields.isEmpty,
-                fields.allSatisfy({ ["note", "color"].contains($0) })
+                fields.allSatisfy({ ["note", "color", "context", "archived"].contains($0) })
             else { try fail("Invalid edit fields") }
             var conflict = false
             for field in fields {
-                let fieldRev = field == "note" ? noteRev : colorRev
-                let writer = field == "note" ? noteWriter : colorWriter
-                if fieldRev > base && writer != client
-                    && (row[field] as? String) != (incoming[field] as? String)
+                let extra = try query("SELECT rev,writer FROM annotation_fields WHERE key=? AND field=?", [key, field]).first
+                let fieldRev = field == "note" ? noteRev : field == "color" ? colorRev : Int(extra?["rev"] ?? existing?["rev"] ?? "0")!
+                let writer = field == "note" ? noteWriter : field == "color" ? colorWriter : extra?["writer"] ?? ""
+                let differs = try json(row[field] ?? NSNull()) != json(incoming[field] ?? NSNull())
+                if fieldRev > base && writer != client && differs
                 {
                     conflict = true
                 } else {
@@ -238,9 +305,11 @@ final class Database {
                     if field == "note" {
                         noteRev = rev
                         noteWriter = client
-                    } else {
+                    } else if field == "color" {
                         colorRev = rev
                         colorWriter = client
+                    } else {
+                        try run("INSERT OR REPLACE INTO annotation_fields VALUES(?,?,?,?)", [key, field, String(rev), client])
                     }
                 }
             }
@@ -257,6 +326,29 @@ final class Database {
             ])
         try run("INSERT INTO applied VALUES(?,?)", [id, digest])
     }
+    func backupOrganisation() throws {
+        let destination = path + ".before-organisation.sqlite"
+        if FileManager.default.fileExists(atPath: destination) { return }
+        let temporary = destination + "." + UUID().uuidString
+        var target: OpaquePointer?
+        guard sqlite3_open_v2(temporary, &target, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil) == SQLITE_OK else {
+            if let target { sqlite3_close(target) }
+            try fail("Cannot create pre-upgrade sync backup; pending changes remain local")
+        }
+        defer { sqlite3_close(target); try? FileManager.default.removeItem(atPath: temporary) }
+        guard let backup = sqlite3_backup_init(target, "main", db, "main") else {
+            try fail("Cannot initialise pre-upgrade sync backup")
+        }
+        let status = sqlite3_backup_step(backup, -1)
+        let finished = sqlite3_backup_finish(backup)
+        guard status == SQLITE_DONE, finished == SQLITE_OK else {
+            try fail("Cannot complete pre-upgrade sync backup; retry after other browsers finish sharing")
+        }
+        do { try FileManager.default.moveItem(atPath: temporary, toPath: destination) }
+        catch {
+            if !FileManager.default.fileExists(atPath: destination) { throw error }
+        }
+    }
     func exchange(_ request: [String: Any]) throws -> [String: Any] {
         let identity = try scalar("SELECT value FROM meta WHERE key='database'")
         if let expected = request["database"] as? String, expected != identity {
@@ -266,6 +358,7 @@ final class Database {
         }
         let command = request["command"] as? String ?? "exchange"
         let sourceCapable = (request["annotationSchema"] as? Int ?? 2) >= 3
+        let organisationCapable = (request["organisationSchema"] as? Int ?? 0) >= 1
         let paletteCapable = (request["paletteSchema"] as? Int ?? 0) >= 1
         if command == "conflicts" {
             try run("BEGIN")
@@ -274,7 +367,8 @@ final class Database {
                 try fail(
                     "Update Glint in this browser: shared highlights require annotation schema 3")
             }
-            if !paletteCapable && schema == "3" {
+            if !organisationCapable && schema == "4" { try fail("Update Glint in this browser to sync context and collections") }
+            if !paletteCapable && ["3", "4"].contains(schema) {
                 try fail("Update Glint in this browser to sync saved custom colours")
             }
             let after = request["after"] as? Int ?? 0
@@ -282,7 +376,7 @@ final class Database {
                 "SELECT * FROM conflicts WHERE seq>? ORDER BY seq LIMIT 5", [String(after)])
             let result: [String: Any] = [
                 "ok": true, "protocol": 1, "annotationSchema": 3,
-                "paletteSchema": 1, "database": identity,
+                "paletteSchema": 1, "organisationSchema": 1, "database": identity,
                 "conflicts": try rows.map { r in
                     [
                         "seq": Int(r["seq"]!)!, "id": r["id"]!, "reason": r["reason"]!,
@@ -298,6 +392,15 @@ final class Database {
             let cursor = request["cursor"] as? Int, cursor >= 0
         else { try fail("Invalid exchange") }
         let client = try string(request, "client")
+        let hasOrganisation = ops.contains { op in
+            if (op["kind"] as? String ?? "").hasPrefix("organisation-") { return true }
+            guard let row = op["row"] as? [String: Any] else { return false }
+            return row["context"] != nil || row["archived"] != nil
+        }
+        let beforeSchema = try scalar("SELECT value FROM meta WHERE key='schema'")
+        if organisationCapable && hasOrganisation && beforeSchema != "4" {
+            try backupOrganisation()
+        }
         try run("BEGIN IMMEDIATE")
         do {
             let hasSources = ops.contains { op in
@@ -310,7 +413,10 @@ final class Database {
                     "Update Glint in this browser: shared highlights require annotation schema 3")
             }
             let hasPalette = ops.contains { ["palette-seed", "palette-add", "palette-delete"].contains($0["kind"] as? String ?? "") }
-            if !paletteCapable && (hasPalette || schema == "3") {
+            if !organisationCapable && (hasOrganisation || schema == "4") {
+                try fail("Update Glint in this browser to sync context and collections")
+            }
+            if !paletteCapable && (hasPalette || ["3", "4"].contains(schema)) {
                 try fail("Update Glint in this browser to sync saved custom colours")
             }
             guard cursor <= Int(try scalar("SELECT value FROM meta WHERE key='seq'"))! else {
@@ -319,26 +425,30 @@ final class Database {
             for op in ops { try apply(op, client: client) }
             // The tables remain compatible, but an old helper must refuse this
             // database rather than serve source-bound records to an old client.
-            if hasPalette { try run("UPDATE meta SET value='3' WHERE key='schema'") }
+            if hasOrganisation { try run("UPDATE meta SET value='4' WHERE key='schema'") }
+            else if hasPalette && schema != "4" { try run("UPDATE meta SET value='3' WHERE key='schema'") }
             else if hasSources && schema == "1" { try run("UPDATE meta SET value='2' WHERE key='schema'") }
             let changes = try query(
-                "SELECT kind,row,rev,deleted FROM (SELECT 'annotation' AS kind,row,rev,deleted FROM records WHERE rev>? UNION ALL SELECT 'palette' AS kind,color AS row,rev,deleted FROM palette_colors WHERE rev>?) ORDER BY rev LIMIT 5",
-                [String(cursor), String(cursor)])
+                "SELECT kind,row,rev,deleted FROM (SELECT 'annotation' AS kind,row,rev,deleted FROM records WHERE rev>? UNION ALL SELECT 'palette' AS kind,color AS row,rev,deleted FROM palette_colors WHERE rev>? UNION ALL SELECT entity AS kind,row,rev,0 AS deleted FROM organisation WHERE rev>?) ORDER BY rev LIMIT 5",
+                [String(cursor), String(cursor), String(cursor)])
             let last = changes.last.flatMap { Int($0["rev"]!) } ?? cursor
             let more =
                 try scalar(
-                    "SELECT COUNT(*) FROM (SELECT rev FROM records WHERE rev>? UNION ALL SELECT rev FROM palette_colors WHERE rev>? LIMIT 1)",
-                    [String(last), String(last)]) != "0"
+                    "SELECT COUNT(*) FROM (SELECT rev FROM records WHERE rev>? UNION ALL SELECT rev FROM palette_colors WHERE rev>? UNION ALL SELECT rev FROM organisation WHERE rev>? LIMIT 1)",
+                    [String(last), String(last), String(last)]) != "0"
             let count = Int(try scalar("SELECT COUNT(*) FROM conflicts"))!
             let result: [String: Any] = [
                 "ok": true, "protocol": 1, "annotationSchema": 3,
-                "paletteSchema": 1, "database": identity,
+                "paletteSchema": 1, "organisationSchema": 1, "database": identity,
                 "ack": ops.map { $0["op"]! }, "cursor": last, "more": more, "conflictCount": count,
                 "changes": try changes.filter { $0["kind"] == "annotation" }.map {
                     [
                         "row": try object($0["row"]!), "rev": Int($0["rev"]!)!,
                         "deleted": $0["deleted"] == "1",
                     ] as [String: Any]
+                },
+                "organisationChanges": try changes.filter { ["collection", "membership"].contains($0["kind"]!) }.map {
+                    ["entity": $0["kind"]!, "row": try object($0["row"]!), "rev": Int($0["rev"]!)!] as [String: Any]
                 },
                 "paletteChanges": changes.filter { $0["kind"] == "palette" }.map {
                     ["color": $0["row"]!, "rev": Int($0["rev"]!)!,

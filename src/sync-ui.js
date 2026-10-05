@@ -163,6 +163,17 @@ export function mountSyncPage({ browser, document, window, downloadURL = "" }) {
       const note = document.createElement("p"),
         restore = document.createElement("button");
       reason.textContent = item.reason;
+      if (item.row.organisationEntity) {
+        quote.textContent = item.row.organisationEntity === "collection" ? item.row.name : "Collection membership";
+        note.textContent = item.row.organisationEntity === "collection"
+          ? `Description: ${item.row.description || "(empty)"}`
+          : `Highlight: ${item.row.highlightId} — Collection: ${item.row.collectionId} — ${item.row.active ? "Added" : "Removed"}`;
+        const details = document.createElement("pre");
+        details.textContent = JSON.stringify(item.row, null, 2);
+        card.append(reason, quote, note, details);
+        $("conflicts").append(card);
+        continue;
+      }
       quote.textContent = item.row.anchor.exact;
       note.textContent = `Note: ${item.row.note || "(empty)"} — Colour: ${item.row.color}`;
       restore.textContent = "Restore as a new highlight";
