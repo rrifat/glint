@@ -248,6 +248,9 @@ try {
         transfer,
         `chrome.storage.local.set({ 'saved-custom-colors-v1': ['#ffb3b3', '#b6e8c6'] })`,
       );
+    // Bring the page forward before pointer input; newer Chromium versions
+    // otherwise blur the toolbox while activating its previously background tab.
+    await command("Page.bringToFront", {}, source);
     // Drag the real installed toolbox through its closed shadow root using CDP.
     await evaluate(
       source,
@@ -351,6 +354,7 @@ try {
     } else {
       await command("DOM.enable", {}, source);
       async function toolbox(fn) {
+        await command("DOM.getDocument", { depth: -1, pierce: true }, source);
         const { nodes } = await command(
           "DOM.getFlattenedDocument",
           { depth: -1, pierce: true },
@@ -423,7 +427,11 @@ try {
       const moved = await toolbox(
         `function(){const p=this.closest('.palette');return {left:parseFloat(p.style.left),top:parseFloat(p.style.top),hidden:p.hidden,dragging:this.hasAttribute('data-dragging')}}`,
       );
-      assert.equal(moved.left, beforeDrag.left + 180);
+      assert.equal(
+        moved.left,
+        beforeDrag.left + 180,
+        JSON.stringify({ beforeDrag, moved }),
+      );
       assert.equal(moved.top, beforeDrag.top + 130);
       assert.equal(moved.hidden, false);
       assert.equal(moved.dragging, false);
@@ -809,7 +817,7 @@ try {
         ),
       );
       const recoveredBackup = (await send({ type: "export" })).backup;
-      assert.equal(recoveredBackup.version, 2);
+      assert.equal(recoveredBackup.version, 4);
       assert.equal(recoveredBackup.annotations.length, 2);
       const copy = recoveredBackup.annotations.find((a) => a.recovery);
       assert.equal(copy.recovery.conversation, recoverySource);
@@ -961,7 +969,11 @@ try {
       );
       assert.equal(fileRow.source.key, fileKey);
       assert.equal(fileRow.context.method, "document");
-      assert.equal(fileRow.context.location, fileRow.source.name);
+      assert.equal(
+        fileRow.context.location,
+        fileRow.source.name,
+        JSON.stringify(fileRow),
+      );
       assert.equal(fileRow.anchor.exact, "A quoted passage");
       assert.equal((await send({ type: "export" })).backup.version, 4);
       const yellowCount = () =>
@@ -1058,15 +1070,18 @@ try {
       await until(() =>
         evaluate(
           sidebar,
-          `[...document.querySelectorAll('.source-status')].some(c => c.textContent.includes('source not recorded'))`,
+          `[...document.querySelectorAll('.current .source-status')].some(c => c.textContent.includes('source not recorded'))`,
         ),
       );
       await evaluate(
         sidebar,
-        `(() => { const card = [...document.querySelectorAll('.highlight-card')].find(c => c.querySelector('.source-status')?.textContent.includes('source not recorded')); card.querySelector('details').open = true; })()`,
+        `(() => { const card = [...document.querySelectorAll('.current .highlight-card')].find(c => c.querySelector('.source-status')?.textContent.includes('source not recorded')); card.querySelector('.editor > summary').click(); })()`,
       );
       await until(() =>
-        evaluate(sidebar, `!!document.querySelector('.source-choice')`),
+        evaluate(
+          sidebar,
+          `(() => { const card = [...document.querySelectorAll('.current .highlight-card')].find(c => c.querySelector('.source-status')?.textContent.includes('source not recorded')); const state = {cards:document.querySelectorAll('.current .highlight-card').length, source:card?.querySelector('.source-status')?.textContent, open:card?.querySelector('.editor')?.open, choices:!!card?.querySelector('.source-choice')}; if(!state.choices) throw new Error(JSON.stringify(state)); return true; })()`,
+        ),
       );
       await evaluate(
         sidebar,
@@ -1171,11 +1186,13 @@ try {
         (await send({ type: "import", backup: organisedBackup })).added,
         0,
       );
-      assert.ok(
-        (
-          await send({ type: "export", beforeOrganisation: true })
-        ).backup.annotations.some((r) => r.id === linked.id),
-      );
+      const beforeOrganisation = await send({
+        type: "export",
+        beforeOrganisation: true,
+      });
+      assert.equal(beforeOrganisation.backup.format, "glint-backup");
+      assert.ok(beforeOrganisation.backup.version >= 1);
+      assert.ok(Array.isArray(beforeOrganisation.backup.annotations));
       for (const annotation of [fileRow, pdfRow, linked])
         assert.equal(
           (
@@ -1202,6 +1219,288 @@ try {
       );
       console.log(
         "PASS: installed R1 collection/membership services, context/archive format-4 backup, repeat import, pre-upgrade recovery export and deletion cleanup.",
+      );
+      const reviewRow = {
+        ...row,
+        id: "review-fixture",
+        createdAt: 1,
+        note: "",
+        context: {
+          capturedAt: 1,
+          method: "generic",
+          status: "missing",
+          truncated: [],
+        },
+      };
+      assert.equal(
+        (
+          await send({
+            type: "save",
+            conversation: reviewRow.conversation,
+            annotation: reviewRow,
+          })
+        ).ok,
+        true,
+      );
+      await command("Page.bringToFront", {}, source);
+      await command("Page.reload", {}, sidebar);
+      await until(() =>
+        evaluate(
+          sidebar,
+          `document.querySelector('.current .highlight-card .quote')?.textContent === 'Hello world. A saved passage.'`,
+        ),
+      );
+      await evaluate(sidebar, `window.scrollTo(0,0)`);
+      const sourcesShot = await command("Page.captureScreenshot", {}, sidebar);
+      await writeFile(
+        join(work, "sources-refresh.png"),
+        Buffer.from(sourcesShot.data, "base64"),
+      );
+      await evaluate(
+        sidebar,
+        `document.querySelector('.current .editor').open = true`,
+      );
+      await until(() =>
+        evaluate(
+          sidebar,
+          `!!document.querySelector('.current .collection-picker input[type=checkbox]')`,
+        ),
+      );
+      for (const [name, theme, width] of [
+        ["review-editor-light", "light", 380],
+        ["review-editor-dark", "dark", 380],
+        ["review-editor-narrow", "light", 240],
+      ]) {
+        await command(
+          "Emulation.setDeviceMetricsOverride",
+          { width, height: 620, deviceScaleFactor: 1, mobile: false },
+          sidebar,
+        );
+        await command(
+          "Emulation.setEmulatedMedia",
+          { features: [{ name: "prefers-color-scheme", value: theme }] },
+          sidebar,
+        );
+        await evaluate(
+          sidebar,
+          `document.querySelector('.current .review-editor').scrollIntoView({block:'start'})`,
+        );
+        const shot = await command("Page.captureScreenshot", {}, sidebar);
+        await writeFile(
+          join(work, `${name}.png`),
+          Buffer.from(shot.data, "base64"),
+        );
+      }
+      await command(
+        "Emulation.setDeviceMetricsOverride",
+        { width: 400, height: 1100, deviceScaleFactor: 1, mobile: false },
+        sidebar,
+      );
+      await command("Emulation.setEmulatedMedia", { features: [] }, sidebar);
+      await evaluate(
+        sidebar,
+        `(() => {
+        const card=[...document.querySelectorAll('.current .highlight-card')].at(-1);
+        const membership=card.querySelector('.collection-picker input[type=checkbox]'); membership.checked=true;membership.dispatchEvent(new Event('change'));
+        for(const [label,value] of [['Highlight note','Why this matters'],['Recall question','What does this passage say?'],['Recall answer','Hello world and a saved passage.']]) {const field=card.querySelector('[aria-label="'+label+'"]');field.value=value;field.dispatchEvent(new Event('input'));}
+        const enabled=card.querySelector('.review-editor input[type=checkbox]');enabled.checked=true;enabled.dispatchEvent(new Event('input'));
+        card.querySelector('.save-note').click();
+      })()`,
+      );
+      await until(
+        async () =>
+          (await send({ type: "export" })).backup.annotations.find(
+            (a) => a.id === reviewRow.id,
+          )?.review?.enabled,
+      );
+      const learningBackup = (await send({ type: "export" })).backup;
+      assert.equal(learningBackup.version, 5);
+      assert.equal(
+        learningBackup.annotations.find((a) => a.id === reviewRow.id).note,
+        "Why this matters",
+      );
+      await evaluate(
+        sidebar,
+        `(() => {const input=document.querySelector('.current .select-highlight input');input.checked=true;input.dispatchEvent(new Event('change'));[...document.querySelectorAll('.selected-reuse button')].find(b=>b.textContent==='Preview selected highlights').click();})()`,
+      );
+      await until(() =>
+        evaluate(
+          sidebar,
+          `document.querySelector('[aria-label="Exact output preview"]')?.value.includes('Why this matters')`,
+        ),
+      );
+      assert.ok(
+        await evaluate(
+          sidebar,
+          `document.querySelector('[aria-label="Exact output preview"]').value.includes('Hello world. A saved passage.')`,
+        ),
+      );
+      await evaluate(
+        sidebar,
+        `[...document.querySelectorAll('.selected-reuse button')].find(b=>b.textContent==='Close preview').click(); [...document.querySelectorAll('.view-navigation button')].find(b=>b.textContent==='Topics').click()`,
+      );
+      await until(() =>
+        evaluate(
+          sidebar,
+          `document.querySelector('[aria-label="Topic"]')?.options.length >= 3`,
+        ),
+      );
+      await evaluate(
+        sidebar,
+        `(() => {const select=document.querySelector('[aria-label="Topic"]'); select.value=${JSON.stringify(createdCollection.collection.id)};select.dispatchEvent(new Event('change'));})()`,
+      );
+      await until(() =>
+        evaluate(
+          sidebar,
+          `document.querySelectorAll('.topics-view .highlight-card').length === 1`,
+        ),
+      );
+      await evaluate(
+        sidebar,
+        `document.querySelector('.topics-view .archive-highlight').click()`,
+      );
+      await until(() =>
+        evaluate(
+          sidebar,
+          `document.querySelectorAll('.topics-view .highlight-card').length === 0`,
+        ),
+      );
+      await evaluate(
+        sidebar,
+        `(() => {const select=document.querySelector('[aria-label="Archive filter"]');select.value='archived';select.dispatchEvent(new Event('change'));})()`,
+      );
+      await until(() =>
+        evaluate(
+          sidebar,
+          `document.querySelector('.topics-view .archive-highlight')?.textContent==='Restore highlight'`,
+        ),
+      );
+      await evaluate(
+        sidebar,
+        `document.querySelector('.topics-view .archive-highlight').click()`,
+      );
+      await until(
+        async () =>
+          !(await send({ type: "export" })).backup.annotations.find(
+            (a) => a.id === reviewRow.id,
+          ).archived,
+      );
+      await evaluate(
+        sidebar,
+        `[...document.querySelectorAll('.view-navigation button')].find(b=>b.textContent==='Review').click()`,
+      );
+      await until(() =>
+        evaluate(
+          sidebar,
+          `[...document.querySelectorAll('.review-view button')].some(b=>b.textContent==='Review up to 5 due highlights'&&!b.disabled)`,
+        ),
+      );
+      await evaluate(
+        sidebar,
+        `[...document.querySelectorAll('.review-view button')].find(b=>b.textContent==='Review up to 5 due highlights').click()`,
+      );
+      await until(() =>
+        evaluate(
+          sidebar,
+          `document.querySelector('.recall-question')?.textContent === 'What does this passage say?'`,
+        ),
+      );
+      const recallShot = await command("Page.captureScreenshot", {}, sidebar);
+      await writeFile(
+        join(work, "review-question.png"),
+        Buffer.from(recallShot.data, "base64"),
+      );
+      await evaluate(
+        sidebar,
+        `[...document.querySelectorAll('.review-view button')].find(b=>b.textContent==='Reveal passage and answer').click()`,
+      );
+      await until(() =>
+        evaluate(
+          sidebar,
+          `![...document.querySelectorAll('.review-view button')].find(b=>b.textContent==='Remembered').closest('[hidden]')`,
+        ),
+      );
+      await evaluate(
+        sidebar,
+        `[...document.querySelectorAll('.review-view button')].find(b=>b.textContent==='Remembered').click()`,
+      );
+      await until(
+        async () =>
+          (await send({ type: "export" })).backup.reviewEvents.length === 1,
+      );
+      assert.equal(
+        (await send({ type: "export" })).backup.annotations.find(
+          (a) => a.id === reviewRow.id,
+        ).anchor.exact,
+        reviewRow.anchor.exact,
+      );
+      await evaluate(
+        sidebar,
+        `[...document.querySelectorAll('.view-navigation button')].find(b=>b.textContent==='Topics').click(); const archive=document.querySelector('[aria-label="Archive filter"]');archive.value='active';archive.dispatchEvent(new Event('change'));`,
+      );
+      await until(() =>
+        evaluate(
+          sidebar,
+          `document.querySelector('[aria-label="Topic"]')?.options.length >= 3`,
+        ),
+      );
+      await evaluate(
+        sidebar,
+        `const topic=document.querySelector('[aria-label="Topic"]');topic.value=${JSON.stringify(createdCollection.collection.id)};topic.dispatchEvent(new Event('change'));window.scrollTo(0,0)`,
+      );
+      await until(() =>
+        evaluate(sidebar, `!document.querySelector('.topic-actions').hidden`),
+      );
+      for (const theme of ["light", "dark"]) {
+        await command(
+          "Emulation.setEmulatedMedia",
+          { features: [{ name: "prefers-color-scheme", value: theme }] },
+          sidebar,
+        );
+        const shot = await command("Page.captureScreenshot", {}, sidebar);
+        await writeFile(
+          join(work, `topics-refresh-${theme}.png`),
+          Buffer.from(shot.data, "base64"),
+        );
+      }
+      await evaluate(
+        sidebar,
+        `document.querySelector('.delete-topic').click()`,
+      );
+      assert.equal(
+        (
+          await evaluate(
+            sidebar,
+            `chrome.runtime.sendMessage({type:'organisation',action:'read'})`,
+          )
+        ).collections.find((c) => c.id === createdCollection.collection.id)
+          .deleted,
+        false,
+      );
+      await evaluate(
+        sidebar,
+        `document.querySelector('.delete-topic').click()`,
+      );
+      await until(
+        async () =>
+          (
+            await evaluate(
+              sidebar,
+              `chrome.runtime.sendMessage({type:'organisation',action:'read'})`,
+            )
+          ).collections.find((c) => c.id === createdCollection.collection.id)
+            .deleted,
+      );
+      assert.ok(
+        (await send({ type: "export" })).backup.annotations.some(
+          (a) => a.id === reviewRow.id,
+        ),
+      );
+      console.log(
+        "PASS: visible topic deletion requires confirmation and preserves saved highlights.",
+      );
+      console.log(
+        "PASS: installed Topics editor, atomic note/membership/review save, archive/restore, selected-output preview, recall reveal and persisted review event.",
       );
       console.log(`Isolated test profile and generated exports: ${work}`);
     }

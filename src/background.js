@@ -1,5 +1,18 @@
-import { COLLECTIONS_KEY, MEMBERSHIPS_KEY, ORGANISATION_BACKUP_KEY, ensureOrganisationMigration, validateOrganisationFields } from "./organisation-data.js";
-import { organisationChanges, removeHighlightMemberships } from "./organisation-service.js";
+import { reviewChanges } from "./review-service.js";
+import { REVIEW_EVENTS_KEY, ensureReviewMigration } from "./review-data.js";
+import { enrichContext } from "./context-enrichment.js";
+import { backgroundFeatures } from "./background-features.js";
+import {
+  COLLECTIONS_KEY,
+  MEMBERSHIPS_KEY,
+  ORGANISATION_BACKUP_KEY,
+  ensureOrganisationMigration,
+  validateOrganisationFields,
+} from "./organisation-data.js";
+import {
+  organisationChanges,
+  removeHighlightMemberships,
+} from "./organisation-service.js";
 import { keyFor, readConversation, LIBRARY_KEY, summarize } from "./storage.js";
 import { isColor } from "./colors.js";
 import { browser, onMessage } from "./browser.js";
@@ -27,7 +40,27 @@ const syncUI = (sender) =>
   );
 async function librarySummaries() {
   const existing = (await browser.storage.local.get(LIBRARY_KEY))[LIBRARY_KEY];
-  if (existing) return existing;
+  if (existing) {
+    let changed = false;
+    const summaries = [];
+    for (const summary of existing) {
+      if (
+        Number.isSafeInteger(summary.activeCount) &&
+        Number.isSafeInteger(summary.archivedCount)
+      )
+        summaries.push(summary);
+      else {
+        const fresh = summarize(
+          summary.conversation,
+          await readConversation(summary.conversation),
+        );
+        if (fresh) summaries.push(fresh);
+        changed = true;
+      }
+    }
+    if (changed) await browser.storage.local.set({ [LIBRARY_KEY]: summaries });
+    return summaries;
+  }
   const data = await browser.storage.local.get(null);
   const summaries = Object.entries(data)
     .filter(([key]) => key.startsWith("annotations:"))
@@ -104,6 +137,36 @@ async function openSavedHighlight(msg, sender) {
   });
 }
 onMessage((msg, sender) => {
+  if (msg?.type === "background-features") {
+    if (
+      !syncUI(sender) ||
+      sender?.url?.split("?")[0] !== browser.runtime.getURL("sidebar.html")
+    )
+      return Promise.reject(
+        new Error("Open Glint to check available features."),
+      );
+    return Promise.resolve({ ok: true, capabilities: backgroundFeatures });
+  }
+  if (msg?.type === "open-organiser")
+    return serial(async () => {
+      const tab = sender?.tab;
+      if (
+        !tab?.id ||
+        !/^https?:\/\//.test(tab.url) ||
+        adapterFor(tab.url).identity(tab.url) !== msg.conversation
+      )
+        throw new Error("The page changed. Select the saved highlight again.");
+      const row = (await readConversation(msg.conversation)).find(
+        (a) => a.id === msg.id,
+      );
+      if (!row) throw new Error("This highlight no longer exists.");
+      await browser.tabs.create({
+        url: browser.runtime.getURL(
+          `sidebar.html?tab=${tab.id}&edit=${encodeURIComponent(row.id)}`,
+        ),
+      });
+      return { ok: true };
+    });
   if (msg?.type?.startsWith("sync-")) {
     if (!syncUI(sender))
       return Promise.reject(new Error("Open local sync from Glint."));
@@ -129,6 +192,9 @@ onMessage((msg, sender) => {
     ![
       "save",
       "organisation",
+      "review",
+      "context-preview",
+      "context-confirm",
       "saved-colors",
       "delete-saved-color",
       "update",
@@ -152,8 +218,30 @@ onMessage((msg, sender) => {
     }));
   const task = serial(async () => {
     await ensureIdentityMigration(browser.storage.local);
+    if (msg.type === "review") {
+      if (
+        !syncUI(sender) ||
+        sender?.url?.split("?")[0] !== browser.runtime.getURL("sidebar.html")
+      )
+        throw new Error("Review highlights from Glint.");
+      const changes = await reviewChanges(browser.storage.local, msg);
+      if (Object.keys(changes).length) {
+        await ensureReviewMigration(browser.storage.local);
+        await sync.commit(changes);
+      }
+      return;
+    }
+    if (["context-preview", "context-confirm"].includes(msg.type)) {
+      return enrichContext(msg, sender, async (changes) => {
+        await ensureOrganisationMigration(browser.storage.local);
+        await sync.commit(changes);
+      });
+    }
     if (msg.type === "organisation") {
-      if (!syncUI(sender) || sender?.url?.split("?")[0] !== browser.runtime.getURL("sidebar.html"))
+      if (
+        !syncUI(sender) ||
+        sender?.url?.split("?")[0] !== browser.runtime.getURL("sidebar.html")
+      )
         throw new Error("Organise highlights from Glint’s popup or sidebar.");
       const result = await organisationChanges(browser.storage.local, msg);
       if (Object.keys(result.changes).length) {
@@ -232,8 +320,13 @@ onMessage((msg, sender) => {
         throw new Error("Open Export & transfer from Glint.");
       if (msg.type === "export") {
         if (msg.beforeOrganisation) {
-          const snapshot = (await browser.storage.local.get(ORGANISATION_BACKUP_KEY))[ORGANISATION_BACKUP_KEY];
-          if (!snapshot) throw new Error("No pre-upgrade backup is needed yet. Download a current Glint backup instead.");
+          const snapshot = (
+            await browser.storage.local.get(ORGANISATION_BACKUP_KEY)
+          )[ORGANISATION_BACKUP_KEY];
+          if (!snapshot)
+            throw new Error(
+              "No pre-upgrade backup is needed yet. Download a current Glint backup instead.",
+            );
           return { backup: createBackup(snapshot.data) };
         }
         const data = await browser.storage.local.get(
@@ -241,7 +334,15 @@ onMessage((msg, sender) => {
             ? keyFor(msg.conversation)
             : null,
         );
-        if (msg.conversation) Object.assign(data, await browser.storage.local.get([COLLECTIONS_KEY, MEMBERSHIPS_KEY]));
+        if (msg.conversation)
+          Object.assign(
+            data,
+            await browser.storage.local.get([
+              COLLECTIONS_KEY,
+              MEMBERSHIPS_KEY,
+              REVIEW_EVENTS_KEY,
+            ]),
+          );
         return { backup: createBackup(data) };
       }
       // Validate before reading/writing. One queued storage write also updates the library index.
@@ -249,10 +350,16 @@ onMessage((msg, sender) => {
         browser.storage.local.get(null),
       );
       if (Object.keys(merge.changes).length) {
-        if (msg.backup.version === 4) await ensureOrganisationMigration(browser.storage.local);
+        if (msg.backup.version >= 4)
+          await ensureOrganisationMigration(browser.storage.local);
         await sync.commit(merge.changes);
       }
-      return { added: merge.added, skipped: merge.skipped, collectionsAdded: merge.collectionsAdded, membershipsAdded: merge.membershipsAdded };
+      return {
+        added: merge.added,
+        skipped: merge.skipped,
+        collectionsAdded: merge.collectionsAdded,
+        membershipsAdded: merge.membershipsAdded,
+      };
     }
     if (msg.type === "library") {
       return { summaries: await librarySummaries() };
@@ -273,7 +380,8 @@ onMessage((msg, sender) => {
       rows.push(
         validateBackup({
           format: "glint-backup",
-          version: 4,
+          version: 5,
+          reviewEvents: [],
           annotations: [a],
           collections: [],
           memberships: [],
@@ -293,7 +401,8 @@ onMessage((msg, sender) => {
         }
         if (typeof msg.note === "string") rows[i].note = msg.note;
         if (msg.context !== undefined || msg.archived !== undefined) {
-          if (!syncUI(sender)) throw new Error("Edit organisation data from Glint.");
+          if (!syncUI(sender))
+            throw new Error("Edit organisation data from Glint.");
           Object.assign(rows[i], validateOrganisationFields(msg));
           await ensureOrganisationMigration(browser.storage.local);
         }
@@ -301,7 +410,13 @@ onMessage((msg, sender) => {
     }
     const index = (await browser.storage.local.get(LIBRARY_KEY))[LIBRARY_KEY];
     const changes = { [keyFor(msg.conversation)]: rows };
-    if (msg.type === "delete") await removeHighlightMemberships(browser.storage.local, changes, msg.conversation, msg.id);
+    if (msg.type === "delete")
+      await removeHighlightMemberships(
+        browser.storage.local,
+        changes,
+        msg.conversation,
+        msg.id,
+      );
     const appliedColor = msg.type === "save" ? msg.annotation.color : msg.color;
     if (customColors([appliedColor]).length) {
       changes[SAVED_COLORS_KEY] = customColors([
@@ -324,6 +439,8 @@ onMessage((msg, sender) => {
       [
         "save",
         "organisation",
+        "review",
+        "context-confirm",
         "update",
         "delete",
         "import",

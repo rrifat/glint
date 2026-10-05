@@ -1,3 +1,8 @@
+import { makeReview } from "./review-ui.js";
+import { REVIEW_EVENTS_KEY } from "./review-data.js";
+import { makeReuse } from "./selected-reuse.js";
+import { makeTopics, inScope, membershipLookup } from "./topic-browser.js";
+import { COLLECTIONS_KEY, MEMBERSHIPS_KEY } from "./organisation-data.js";
 import {
   keyFor,
   readConversation,
@@ -13,13 +18,33 @@ import { SAVED_COLORS_KEY } from "./saved-colors.js";
 
 const app = document.getElementById("app");
 const isPopup = location.search === "?popup";
+const query = new URLSearchParams(location.search);
+const editorTab = /^\d+$/.test(query.get("tab") || "")
+  ? Number(query.get("tab"))
+  : null;
 if (isPopup) document.body.classList.add("popup");
 let state = { conversation: "", tabId: null, windowId: null };
 let refreshVersion = 0,
   libraryVersion = 0,
   refreshTimer;
 const drafts = new Map();
-const handlers = { change, jump, drafts, sourceLink };
+const reuse = makeReuse({ showError });
+const handlers = {
+  editId: query.get("edit"),
+  selection: reuse,
+  change,
+  jump,
+  drafts,
+  sourceLink,
+  enrich,
+  organisationSaved: async () => {
+    await refresh();
+    search.refresh();
+    await topics.refresh();
+  },
+};
+let activeView = "sources",
+  archiveFilter = "active";
 const header = element("header");
 const top = element("div", { className: "header-top" });
 top.append(element("span", { className: "eyebrow", text: "GLINT" }));
@@ -86,12 +111,101 @@ const library = element("details", { className: "library" });
 const librarySummary = element("summary", { text: "Saved websites" });
 const libraryBody = element("div");
 library.append(librarySummary, libraryBody);
+const navigation = element("nav", {
+  className: "view-navigation",
+  attrs: { "aria-label": "Highlight views" },
+});
+const sourceButton = element("button", {
+  text: "Sources",
+  attrs: { "aria-pressed": "true" },
+});
+const reviewButton = element("button", {
+  text: "Review",
+  attrs: { "aria-pressed": "false" },
+});
+const review = makeReview({ showError, jump });
+const topicsButton = element("button", {
+  text: "Topics",
+  attrs: { "aria-pressed": "false" },
+});
+const archiveSelect = element("select", {
+  attrs: { "aria-label": "Archive filter" },
+});
+for (const [value, text] of [
+  ["active", "Active highlights"],
+  ["archived", "Archived highlights"],
+  ["all", "All highlights"],
+])
+  archiveSelect.append(element("option", { text, attrs: { value } }));
+navigation.append(sourceButton, topicsButton, reviewButton, archiveSelect);
+const topics = makeTopics({
+  handlers,
+  showError,
+  onScope() {
+    search.refresh();
+  },
+});
+function renderView() {
+  document.body.dataset.view = activeView;
+  current.hidden = activeView !== "sources" || search.active();
+  library.hidden = activeView !== "sources" || search.active();
+  topics.node.hidden = activeView !== "topics" || search.active();
+  review.node.hidden = activeView !== "review";
+  search.node.hidden = archiveSelect.hidden = activeView === "review";
+  reviewButton.setAttribute("aria-pressed", String(activeView === "review"));
+  sourceButton.setAttribute("aria-pressed", String(activeView === "sources"));
+  topicsButton.setAttribute("aria-pressed", String(activeView === "topics"));
+  reuse.refresh();
+}
+sourceButton.addEventListener("click", () => {
+  activeView = "sources";
+  review.show(false);
+  topics.show(false);
+  search.refresh();
+  renderView();
+});
+topicsButton.addEventListener("click", () => {
+  activeView = "topics";
+  review.show(false);
+  topics.show(true);
+  search.refresh();
+  renderView();
+});
+reviewButton.addEventListener("click", () => {
+  activeView = "review";
+  topics.show(false);
+  review.show(true);
+  renderView();
+});
+archiveSelect.addEventListener("change", () => {
+  archiveFilter = archiveSelect.value;
+  topics.setArchive(archiveFilter);
+  scheduleRefresh();
+  search.refresh();
+});
 const search = makeSearch({
   browser,
   jump,
-  onActive(active) {
-    current.hidden = active;
-    library.hidden = active;
+  selection: reuse,
+  onActive() {
+    renderView();
+  },
+  async filterRows() {
+    const data = await browser.storage.local.get([
+      COLLECTIONS_KEY,
+      MEMBERSHIPS_KEY,
+    ]);
+    const valid = new Set(
+      (data[COLLECTIONS_KEY] || []).filter((c) => !c.deleted).map((c) => c.id),
+    );
+    const memberships = membershipLookup(
+      (data[MEMBERSHIPS_KEY] || []).filter((m) => valid.has(m.collectionId)),
+    );
+    const scope = {
+      archive: archiveFilter,
+      topic: activeView === "topics" ? topics.scope().topic : "all",
+    };
+    return (row) => inScope(row, scope, memberships);
   },
 });
 const sites = new Map();
@@ -165,7 +279,11 @@ if (browser.runtime.getURL)
   void browser.runtime.sendMessage({ type: "sync-now" }).catch(showError);
 content.append(
   notice,
+  navigation,
   search.node,
+  reuse.node,
+  topics.node,
+  review.node,
   current,
   library,
   recovery.node,
@@ -182,23 +300,29 @@ function showError(error) {
 async function refresh() {
   const version = ++refreshVersion;
   try {
-    const [tab] = await browser.tabs.query({
-      active: true,
-      currentWindow: true,
-    });
+    const [tab] =
+      editorTab !== null
+        ? [await browser.tabs.get(editorTab)]
+        : await browser.tabs.query({
+            active: true,
+            currentWindow: true,
+          });
     const context =
       tab?.id != null
         ? await browser.tabs
             .sendMessage(tab.id, { type: "context" })
             .catch(() => null)
         : null;
-    const rows = context
+    const allRows = context
       ? await loadConversation(
           context.conversation,
           tab.url,
           context.title || tab.title || "",
         )
       : [];
+    const rows = allRows.filter((row) =>
+      inScope(row, { archive: archiveFilter }),
+    );
     if (version !== refreshVersion) return;
     recovery.setTarget(
       context && context.supported !== false && /^https?:\/\//.test(tab.url)
@@ -241,6 +365,7 @@ async function refresh() {
       );
     }
     if (library.open) await refreshLibrary();
+    renderView();
   } catch (error) {
     if (version === refreshVersion) showError(error);
   }
@@ -281,7 +406,9 @@ function conversationView(summary) {
             list.node,
           );
         }
-        list.update(rows);
+        list.update(
+          rows.filter((row) => inScope(row, { archive: archiveFilter })),
+        );
       } catch (error) {
         showError(error);
       }
@@ -365,7 +492,17 @@ async function refreshLibrary() {
     if (!result?.ok)
       throw new Error(result?.error || "Could not load saved websites.");
     if (version !== libraryVersion || !library.open) return;
-    summaries = result.summaries;
+    summaries = result.summaries
+      .map((item) => ({
+        ...item,
+        count:
+          archiveFilter === "all"
+            ? item.count
+            : archiveFilter === "archived"
+              ? item.archivedCount || 0
+              : (item.activeCount ?? item.count),
+      }))
+      .filter((item) => item.count > 0);
     renderLibrary();
     await Promise.all(
       [...conversations.values()]
@@ -393,17 +530,40 @@ async function change(annotation, patch, type = "update") {
         result?.error ||
           "Could not save the change. Reload the extension and page.",
       );
-    if (type === "delete") drafts.delete(annotation.id);
+    if (type === "delete")
+      drafts.delete(JSON.stringify([annotation.conversation, annotation.id]));
     await refresh();
     search.refresh();
+    await topics.refresh();
     return true;
   } catch (error) {
     showError(error);
     return false;
   }
 }
+async function enrich(annotation, preview) {
+  if (state.conversation !== annotation.conversation)
+    throw new Error("Open this highlight’s original page first.");
+  if (drafts.has(JSON.stringify([annotation.conversation, annotation.id])))
+    throw new Error("Save or discard your note draft first.");
+  const target = preview?.target || {
+    tabId: state.tabId,
+    url: state.url,
+    conversation: state.conversation,
+  };
+  const result = await browser.runtime.sendMessage({
+    type: preview ? "context-confirm" : "context-preview",
+    target,
+    id: annotation.id,
+    ...(preview ? { stamp: preview.stamp } : {}),
+  });
+  if (!result?.ok)
+    throw new Error(result?.error || "Could not capture context.");
+  if (preview) await refresh();
+  return { ...result, target };
+}
 async function sourceLink(annotation, destination, preview) {
-  if (drafts.has(annotation.id))
+  if (drafts.has(JSON.stringify([annotation.conversation, annotation.id])))
     throw new Error("Save your note before choosing a source.");
   if (state.conversation !== annotation.conversation)
     throw new Error("Return to this highlight’s conversation first.");
@@ -479,6 +639,22 @@ browser.tabs.onUpdated.addListener((tabId, info) => {
 });
 browser.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
+  if (
+    changes[REVIEW_EVENTS_KEY] ||
+    Object.keys(changes).some((key) => key.startsWith("annotations:"))
+  )
+    void review.refresh();
+  if (changes[COLLECTIONS_KEY] || changes[MEMBERSHIPS_KEY]) {
+    void topics.refresh();
+    search.refresh();
+  }
+  if (
+    activeView === "topics" &&
+    Object.keys(changes).some(
+      (key) => key.startsWith("annotations:") || key === LIBRARY_KEY,
+    )
+  )
+    void topics.refresh();
   if (changes[SYNC_KEY]) renderSync(changes[SYNC_KEY].newValue);
   if (changes[SAVED_COLORS_KEY]) scheduleRefresh();
   if (changes[keyFor(state.conversation)]) scheduleRefresh();

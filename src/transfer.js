@@ -1,4 +1,12 @@
-import { COLLECTIONS_KEY, MEMBERSHIPS_KEY, hasOrganisation, validateOrganisationFields, validateOrganisation, membershipId } from "./organisation-data.js";
+import { REVIEW_EVENTS_KEY, validateReviewEvent } from "./review-data.js";
+import {
+  COLLECTIONS_KEY,
+  MEMBERSHIPS_KEY,
+  hasOrganisation,
+  validateOrganisationFields,
+  validateOrganisation,
+  membershipId,
+} from "./organisation-data.js";
 import { isColor } from "./colors.js";
 import { keyFor, LIBRARY_KEY, summarize } from "./storage.js";
 import { normalizeAnnotation } from "./identity-migration.js";
@@ -11,19 +19,47 @@ export function createBackup(data) {
   const annotations = Object.entries(data)
     .filter(([key]) => key.startsWith("annotations:"))
     .flatMap(([, rows]) => rows);
-  const references = new Set(annotations.map((row) => JSON.stringify([row.conversation, row.id])));
-  const memberships = (data[MEMBERSHIPS_KEY] || []).filter((row) => references.has(JSON.stringify([row.conversation, row.highlightId])));
+  const references = new Set(
+    annotations.map((row) => JSON.stringify([row.conversation, row.id])),
+  );
+  const memberships = (data[MEMBERSHIPS_KEY] || []).filter((row) =>
+    references.has(JSON.stringify([row.conversation, row.highlightId])),
+  );
   const collections = data[COLLECTIONS_KEY] || [];
-  const organisation = annotations.some(hasOrganisation) || collections.length || memberships.length;
+  const organisation =
+    annotations.some(hasOrganisation) ||
+    collections.length ||
+    memberships.length ||
+    (data[REVIEW_EVENTS_KEY] || []).some((e) =>
+      references.has(JSON.stringify([e.conversation, e.highlightId])),
+    );
   return {
     format: FORMAT,
     ...(organisation ? { collections, memberships } : {}),
     // Older Glint versions must not discard the conservative recovery policy.
-    version: organisation ? 4 : annotations.some(needsSourceSchema)
-      ? 3
-      : annotations.some((row) => row.recovery)
-        ? 2
-        : 1,
+    ...(annotations.some((row) => row.review) ||
+    (data[REVIEW_EVENTS_KEY] || []).some((e) =>
+      references.has(JSON.stringify([e.conversation, e.highlightId])),
+    )
+      ? {
+          reviewEvents: (data[REVIEW_EVENTS_KEY] || []).filter((e) =>
+            references.has(JSON.stringify([e.conversation, e.highlightId])),
+          ),
+        }
+      : {}),
+    version:
+      annotations.some((row) => row.review) ||
+      (data[REVIEW_EVENTS_KEY] || []).some((e) =>
+        references.has(JSON.stringify([e.conversation, e.highlightId])),
+      )
+        ? 5
+        : organisation
+          ? 4
+          : annotations.some(needsSourceSchema)
+            ? 3
+            : annotations.some((row) => row.recovery)
+              ? 2
+              : 1,
     exportedAt: new Date().toISOString(),
     annotations,
   };
@@ -32,11 +68,14 @@ export function createBackup(data) {
 export function validateBackup(backup) {
   if (
     backup?.format !== FORMAT ||
-    ![1, 2, 3, 4].includes(backup.version) ||
+    ![1, 2, 3, 4, 5].includes(backup.version) ||
     !Array.isArray(backup.annotations)
   )
-    throw new Error("Choose a Glint JSON backup (version 1, 2 or 3).");
-  if (backup.version < 4 && (backup.collections !== undefined || backup.memberships !== undefined))
+    throw new Error("Choose a Glint JSON backup (version 1–5).");
+  if (
+    backup.version < 4 &&
+    (backup.collections !== undefined || backup.memberships !== undefined)
+  )
     throw new Error("Organisation data needs a version 4 Glint backup.");
   if (
     backup.annotations.length > 20000 ||
@@ -156,22 +195,67 @@ export function validateBackup(backup) {
     if (!validSource(normalized)) invalid();
     return normalized;
   });
-  if (backup.version === 4) validateBackupOrganisation(backup, annotations);
+  if (backup.version >= 4) validateBackupOrganisation(backup, annotations);
+  if (backup.version === 5) validateReviewEvents(backup, annotations);
+  else if (backup.annotations.some((row) => row.review !== undefined))
+    throw new Error("Review data requires backup format 5.");
   return annotations;
 }
 
 function validateBackupOrganisation(backup, annotations) {
   const metadata = validateOrganisation(backup, backup.annotations);
-  const remap = new Map(backup.annotations.map((row, index) => [JSON.stringify([row.conversation, row.id]), annotations[index].conversation]));
+  const remap = new Map(
+    backup.annotations.map((row, index) => [
+      JSON.stringify([row.conversation, row.id]),
+      annotations[index].conversation,
+    ]),
+  );
   const memberships = metadata.memberships.map((row) => {
-    const conversation = remap.get(JSON.stringify([row.conversation, row.highlightId]));
-    return { ...row, conversation, id: membershipId(conversation, row.highlightId, row.collectionId) };
+    const conversation = remap.get(
+      JSON.stringify([row.conversation, row.highlightId]),
+    );
+    return {
+      ...row,
+      conversation,
+      id: membershipId(conversation, row.highlightId, row.collectionId),
+    };
   });
   return validateOrganisation({ ...backup, memberships }, annotations);
 }
 
+function validateReviewEvents(backup, annotations) {
+  if (
+    !Array.isArray(backup.reviewEvents) ||
+    backup.reviewEvents.length > 100000
+  )
+    throw new Error("Invalid review events.");
+  const references = new Set(
+    annotations.map((row) => JSON.stringify([row.conversation, row.id])),
+  );
+  const events = backup.reviewEvents.map(validateReviewEvent).map((event) => {
+    const original = backup.annotations.find(
+      (row) =>
+        row.conversation === event.conversation && row.id === event.highlightId,
+    );
+    if (!original)
+      throw new Error("Review event refers to a missing highlight.");
+    const canonical = normalizeAnnotation(original);
+    return { ...event, conversation: canonical.conversation };
+  });
+  if (
+    new Set(events.map((e) => e.id)).size !== events.length ||
+    events.some(
+      (e) => !references.has(JSON.stringify([e.conversation, e.highlightId])),
+    )
+  )
+    throw new Error("Invalid review event references.");
+  return events;
+}
+
 export async function importChanges(backup, readAll) {
   const imported = validateBackup(backup);
+  const events =
+    backup.version === 5 ? validateReviewEvents(backup, imported) : [];
   const data = await readAll();
   const changes = {};
   const ids = new Map();
@@ -190,8 +274,20 @@ export async function importChanges(backup, readAll) {
     ids.get(key).add(row.id);
     added++;
   }
-  let collectionsAdded = 0, membershipsAdded = 0;
-  if (backup.version === 4) {
+  if (events.length) {
+    const existing = [...(data[REVIEW_EVENTS_KEY] || [])];
+    for (const event of events) {
+      const old = existing.find((e) => e.id === event.id);
+      if (old && JSON.stringify(old) !== JSON.stringify(event))
+        throw new Error("Conflicting review event ID. Nothing was imported.");
+      if (!old) existing.push(event);
+    }
+    if (existing.length !== (data[REVIEW_EVENTS_KEY] || []).length)
+      changes[REVIEW_EVENTS_KEY] = existing;
+  }
+  let collectionsAdded = 0,
+    membershipsAdded = 0;
+  if (backup.version >= 4) {
     const incoming = validateBackupOrganisation(backup, imported);
     const collections = [...(data[COLLECTIONS_KEY] || [])];
     const memberships = [...(data[MEMBERSHIPS_KEY] || [])];
@@ -199,9 +295,23 @@ export async function importChanges(backup, readAll) {
     for (const row of incoming.collections) {
       let id = row.id;
       const existing = collections.find((item) => item.id === id);
-      if (existing && (existing.name !== row.name || existing.description !== row.description || existing.deleted !== row.deleted)) {
-        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([row.id, row.name, row.description, row.deleted])));
-        id = "import-" + [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+      if (
+        existing &&
+        (existing.name !== row.name ||
+          existing.description !== row.description ||
+          existing.deleted !== row.deleted)
+      ) {
+        const digest = await crypto.subtle.digest(
+          "SHA-256",
+          new TextEncoder().encode(
+            JSON.stringify([row.id, row.name, row.description, row.deleted]),
+          ),
+        );
+        id =
+          "import-" +
+          [...new Uint8Array(digest)]
+            .map((byte) => byte.toString(16).padStart(2, "0"))
+            .join("");
       }
       map.set(row.id, id);
       if (!collections.some((item) => item.id === id)) {

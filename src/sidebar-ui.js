@@ -1,3 +1,6 @@
+import { readDraft, writeDraft } from "./editor-drafts.js";
+import { makeReviewEditor } from "./review-ui.js";
+import { makeCollectionPicker } from "./collection-picker.js";
 import { COLORS, colorValue, colorName } from "./colors.js";
 import { loadSavedColors, deleteSavedColor } from "./saved-colors.js";
 import { legacySource } from "./sources.js";
@@ -29,9 +32,20 @@ export function website(url) {
 }
 export function makeCard(
   initial,
-  { change, jump, drafts, sourceLink, current = false },
+  {
+    change,
+    jump,
+    drafts,
+    sourceLink,
+    organisationSaved,
+    enrich,
+    selection,
+    editId,
+    current = false,
+  },
 ) {
   let annotation = initial;
+  const draftKey = JSON.stringify([initial.conversation, initial.id]);
   const article = element("article", { className: "highlight-card" });
   const quote = element("button", {
     className: "quote",
@@ -49,9 +63,37 @@ export function makeCard(
   });
   summary.append(dot, label);
   editor.append(summary);
-  let select, picker, note, saveNote, noteStatus;
+  let select,
+    picker,
+    note,
+    saveNote,
+    noteStatus,
+    collectionPicker,
+    reviewEditor;
   editor.addEventListener("toggle", () => {
-    if (!editor.open || select) return;
+    if (!editor.open) {
+      if (
+        note &&
+        (drafts.has(draftKey) ||
+          collectionPicker?.dirty() ||
+          reviewEditor?.changed())
+      ) {
+        editor.open = true;
+        noteStatus.textContent =
+          "Unsaved changes — save or discard before closing.";
+      }
+      return;
+    }
+    if (select) return;
+    if (organisationSaved) {
+      collectionPicker = makeCollectionPicker(annotation, () => {
+        if (noteStatus) noteStatus.textContent = "Unsaved";
+      });
+      editor.append(collectionPicker.node);
+      reviewEditor = makeReviewEditor(annotation, () => {
+        if (noteStatus) noteStatus.textContent = "Unsaved";
+      });
+    }
     if (current && legacySource(annotation) && sourceLink) {
       const choices = element("div", { className: "source-choice" });
       const explanation = element("p", {
@@ -219,25 +261,57 @@ export function makeCard(
     note = element("textarea", {
       attrs: {
         "aria-label": "Highlight note",
-        placeholder: "Add a thought…",
+        placeholder: "Why did you save this?",
         rows: "2",
       },
     });
-    note.value = drafts.get(annotation.id) ?? annotation.note ?? "";
+    note.value = drafts.get(draftKey) ?? annotation.note ?? "";
+    const initialNote = note.value;
+    void readDraft(annotation)
+      .then((saved) => {
+        if (
+          typeof saved.note === "string" &&
+          note.value === initialNote &&
+          !drafts.has(draftKey)
+        ) {
+          note.value = saved.note;
+          drafts.set(draftKey, saved.note);
+          noteStatus.textContent = "Unsaved draft restored";
+        }
+      })
+      .catch((error) => {
+        noteStatus.textContent = error.message;
+      });
     noteStatus = element("span", {
       className: "muted",
       attrs: { role: "status" },
     });
     saveNote = element("button", {
       className: "save-note",
-      text: "Save note",
+      text: organisationSaved ? "Save changes" : "Save note",
       on: {
         click: async () => {
           const value = note.value;
           saveNote.disabled = true;
-          const ok = await change(annotation, { note: value });
+          let ok;
+          try {
+            if (collectionPicker) {
+              const review = reviewEditor.value();
+              await collectionPicker.save(value, review);
+              reviewEditor.saved(review);
+              await organisationSaved();
+              ok = true;
+            } else ok = await change(annotation, { note: value });
+          } catch (error) {
+            noteStatus.textContent = error.message;
+            saveNote.disabled = false;
+            return;
+          }
           if (ok && note.value === value) {
-            drafts.delete(annotation.id);
+            drafts.delete(draftKey);
+            void writeDraft(annotation, "note", undefined).catch((error) => {
+              noteStatus.textContent = `Saved, but the temporary draft could not be cleared: ${error.message}`;
+            });
             noteStatus.textContent = "Saved";
           } else if (!ok) noteStatus.textContent = "Not saved — try again";
           saveNote.disabled = false;
@@ -245,11 +319,42 @@ export function makeCard(
       },
     });
     note.addEventListener("input", () => {
-      drafts.set(annotation.id, note.value);
+      drafts.set(draftKey, note.value);
+      void writeDraft(annotation, "note", note.value).catch((error) => {
+        noteStatus.textContent = error.message;
+      });
       noteStatus.textContent = "Unsaved";
     });
     noteLabel.append(note);
-    editor.append(controls, noteLabel, saveNote, noteStatus);
+    const footer = element("div", { className: "editor-footer" });
+    footer.append(saveNote);
+    editor.append(
+      controls,
+      noteLabel,
+      ...(reviewEditor ? [reviewEditor.node] : []),
+      footer,
+      noteStatus,
+    );
+    if (organisationSaved)
+      footer.append(
+        element("button", {
+          className: "discard-changes",
+          text: "Discard changes",
+          on: {
+            click: () => {
+              drafts.delete(draftKey);
+              void writeDraft(annotation, "note", undefined).catch((error) => {
+                noteStatus.textContent = error.message;
+              });
+              note.value = annotation.note || "";
+              collectionPicker.reset();
+              reviewEditor.reset();
+              noteStatus.textContent = "Changes discarded";
+              editor.open = false;
+            },
+          },
+        }),
+      );
     update(annotation);
   });
   const context = element("details", { className: "saved-context" });
@@ -303,9 +408,21 @@ export function makeCard(
   context.addEventListener("toggle", () => {
     if (context.open) renderContext();
   });
+  const archive = element("button", {
+    className: "archive-highlight",
+    text: initial.archived ? "Restore highlight" : "Archive highlight",
+    on: {
+      click: () => void change(annotation, { archived: !annotation.archived }),
+    },
+  });
+  if (selection) article.append(selection.checkbox(initial));
   article.append(quote, sourceStatus, recoveryStatus, context, editor);
+  if (organisationSaved) article.append(archive);
   function update(next) {
     annotation = next;
+    archive.textContent = next.archived
+      ? "Restore highlight"
+      : "Archive highlight";
     if (context.open) renderContext();
     sourceStatus.hidden = !legacySource(next) && next.scope !== "document";
     sourceStatus.textContent = legacySource(next)
@@ -334,7 +451,7 @@ export function makeCard(
     quote.textContent = next.anchor.exact;
     quote.title = current ? "Go to passage" : "Open saved page";
     label.textContent =
-      next.note || drafts.has(next.id)
+      next.note || drafts.has(draftKey)
         ? "Edit highlight · Note"
         : "Edit highlight";
     dot.title = colorName(next.color);
@@ -348,10 +465,15 @@ export function makeCard(
       picker.value = colorValue(next.color);
       picker.hidden = select.value !== "custom";
     }
-    if (note && document.activeElement !== note && !drafts.has(next.id))
+    if (note && document.activeElement !== note && !drafts.has(draftKey))
       note.value = next.note || "";
   }
   update(initial);
+  if (editId === initial.id && current)
+    queueMicrotask(() => {
+      editor.open = true;
+      editor.dispatchEvent(new Event("toggle"));
+    });
   return { node: article, update };
 }
 
@@ -370,21 +492,23 @@ export function makeList(handlers) {
     },
   });
   function render() {
-    const visible = rows.slice(0, limit);
-    const ids = new Set(visible.map((a) => a.id));
+    const visible = handlers.externalPaging ? rows : rows.slice(0, limit);
+    const cardKey = (a) => JSON.stringify([a.conversation, a.id]);
+    const ids = new Set(visible.map(cardKey));
     for (const id of cards.keys()) if (!ids.has(id)) cards.delete(id);
     const children = visible.map((annotation) => {
-      if (!cards.has(annotation.id))
-        cards.set(annotation.id, makeCard(annotation, handlers));
-      const card = cards.get(annotation.id);
+      if (!cards.has(cardKey(annotation)))
+        cards.set(cardKey(annotation), makeCard(annotation, handlers));
+      const card = cards.get(cardKey(annotation));
       card.update(annotation);
       return card.node;
     });
-    if (rows.length > limit) {
+    if (!handlers.externalPaging && rows.length > limit) {
       more.textContent = `Show 25 more · ${rows.length - limit} remaining`;
       children.push(more);
     }
     reconcile(node, children);
+    handlers.selection?.refresh();
   }
   return {
     node,

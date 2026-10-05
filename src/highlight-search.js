@@ -120,6 +120,7 @@ export async function searchHighlights(
   value,
   cursor,
   cancelled = () => false,
+  include = (row) => !row.archived,
 ) {
   const query = searchQuery(value);
   if (!query) return { results: [], next: null };
@@ -149,11 +150,21 @@ export async function searchHighlights(
     ) {
       if (cancelled()) return { results: [], next: null };
       const row = rows[index];
+      if (!include(row)) continue;
       const exact = row.anchor?.exact || "";
       const note = row.note || "";
       const file = row.source?.name || "";
       const score = matchScore(
-        [exact, note, file, summary.title, summary.url],
+        [
+          exact,
+          note,
+          file,
+          summary.title,
+          summary.url,
+          ...["heading", "before", "after", "question", "location"].map(
+            (field) => row.context?.[field] || "",
+          ),
+        ],
         query,
         terms,
       );

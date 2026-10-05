@@ -1,4 +1,17 @@
-import { COLLECTIONS_KEY, MEMBERSHIPS_KEY, organisationFields, hasOrganisation, validateCollection, validateMembership, ensureOrganisationMigration } from "./organisation-data.js";
+import {
+  REVIEW_EVENTS_KEY,
+  validateReviewEvent,
+  ensureReviewMigration,
+} from "./review-data.js";
+import {
+  COLLECTIONS_KEY,
+  MEMBERSHIPS_KEY,
+  organisationFields,
+  hasOrganisation,
+  validateCollection,
+  validateMembership,
+  ensureOrganisationMigration,
+} from "./organisation-data.js";
 import { keyFor, LIBRARY_KEY, summarize } from "./storage.js";
 import { validateBackup } from "./transfer.js";
 import { needsSourceSchema } from "./sources.js";
@@ -12,7 +25,8 @@ const bytes = (value) => new TextEncoder().encode(JSON.stringify(value)).length;
 function checked(row) {
   const normalized = validateBackup({
     format: "glint-backup",
-    version: 4,
+    version: 5,
+    reviewEvents: [],
     annotations: [row],
     collections: [],
     memberships: [],
@@ -68,15 +82,57 @@ export function createLocalSync(browser, serial) {
       throw new Error(
         "This browser has not exposed native messaging to Glint. Reload the updated Glint extension from the extensions page, then reopen Sync on this Mac.",
       );
+    if (
+      message.operations?.some(
+        (op) => op.entity === "review-event" || op.row?.review,
+      )
+    ) {
+      // Old helpers can accept an unknown field on a seed. Check capability
+      // with an empty batch before sending any review-bearing data.
+      const capability = await browser.runtime.sendNativeMessage(HOST, {
+        protocol: 1,
+        annotationSchema: 3,
+        paletteSchema: 1,
+        organisationSchema: 2,
+        ...message,
+        operations: [],
+      });
+      if (!capability?.ok)
+        throw new Error(
+          capability?.error || "Could not verify the Mac helper.",
+        );
+      if ((capability.organisationSchema ?? 0) < 2)
+        throw new Error(
+          "Update Glint for Mac to sync review progress. Pending changes remain saved locally.",
+        );
+    }
     const result = await browser.runtime.sendNativeMessage(HOST, {
       protocol: 1,
       annotationSchema: 3,
       paletteSchema: 1,
-      organisationSchema: 1,
+      organisationSchema: 2,
       ...message,
     });
-    if (result?.organisationSchema !== 1 && message.operations?.some((op) => op.kind.startsWith("organisation-") || (op.row && hasOrganisation(op.row))))
-      throw new Error("Update Glint for Mac to sync context and collections. Pending changes remain saved locally.");
+    if (
+      (result?.organisationSchema ?? 0) < 2 &&
+      message.operations?.some(
+        (op) => op.entity === "review-event" || op.row?.review,
+      )
+    )
+      throw new Error(
+        "Update Glint for Mac to sync review progress. Pending changes remain saved locally.",
+      );
+    if (
+      (result?.organisationSchema ?? 0) < 1 &&
+      message.operations?.some(
+        (op) =>
+          op.kind.startsWith("organisation-") ||
+          (op.row && hasOrganisation(op.row)),
+      )
+    )
+      throw new Error(
+        "Update Glint for Mac to sync context and collections. Pending changes remain saved locally.",
+      );
     if (
       result?.paletteSchema !== 1 &&
       message.operations?.some((op) => op.kind.startsWith("palette-"))
@@ -142,21 +198,51 @@ export function createLocalSync(browser, serial) {
     changes[pendingKey(op)] = { op, kind, color };
     s.pending.push({ op, color });
   }
-  const organisationKeys = [[COLLECTIONS_KEY, "collection"], [MEMBERSHIPS_KEY, "membership"]];
+  const organisationKeys = [
+    [COLLECTIONS_KEY, "collection"],
+    [MEMBERSHIPS_KEY, "membership"],
+    [REVIEW_EVENTS_KEY, "review-event"],
+  ];
   const organisationMeta = (entity) => `glint-organisation-revisions:${entity}`;
   function checkedMetadata(entity, row) {
-    const checked = entity === "collection" ? validateCollection(row) : validateMembership(row);
-    if (bytes(checked) > 96 * 1024) throw new Error("Organisation record exceeds the local-sync limit.");
+    const checked =
+      entity === "collection"
+        ? validateCollection(row)
+        : entity === "review-event"
+          ? validateReviewEvent(row)
+          : validateMembership(row);
+    if (bytes(checked) > 96 * 1024)
+      throw new Error("Organisation record exceeds the local-sync limit.");
     return checked;
   }
   function enqueueMetadata(s, changes, entity, row, base, seed = false) {
     const op = crypto.randomUUID();
-    changes[pendingKey(op)] = { op, kind: seed ? "organisation-seed" : "organisation-edit", entity, row: checkedMetadata(entity, row), base };
+    changes[pendingKey(op)] = {
+      op,
+      kind: seed ? "organisation-seed" : "organisation-edit",
+      entity,
+      row: checkedMetadata(entity, row),
+      base,
+    };
     s.pending.push({ op, entity, id: row.id });
   }
   async function commit(changes) {
-    if (Object.hasOwn(changes, COLLECTIONS_KEY) || Object.hasOwn(changes, MEMBERSHIPS_KEY) ||
-        Object.entries(changes).some(([key, rows]) => key.startsWith("annotations:") && rows.some(hasOrganisation)))
+    if (
+      changes[REVIEW_EVENTS_KEY] ||
+      Object.entries(changes).some(
+        ([key, rows]) =>
+          key.startsWith("annotations:") && rows.some((row) => row.review),
+      )
+    )
+      await ensureReviewMigration(storage);
+    if (
+      Object.hasOwn(changes, COLLECTIONS_KEY) ||
+      Object.hasOwn(changes, MEMBERSHIPS_KEY) ||
+      Object.entries(changes).some(
+        ([key, rows]) =>
+          key.startsWith("annotations:") && rows.some(hasOrganisation),
+      )
+    )
       await ensureOrganisationMigration(storage);
     const s = await state();
     if (!s?.enabled) return storage.set(changes);
@@ -171,7 +257,8 @@ export function createLocalSync(browser, serial) {
         const before = old.get(row.id);
         old.delete(row.id);
         const fields = ["note", "color", ...organisationFields].filter(
-          (field) => JSON.stringify(before?.[field]) !== JSON.stringify(row[field]),
+          (field) =>
+            JSON.stringify(before?.[field]) !== JSON.stringify(row[field]),
         );
         if (before && !fields.length) continue; // Navigation metadata stays local; no sync echo.
         enqueue(
@@ -193,15 +280,26 @@ export function createLocalSync(browser, serial) {
     for (const [key, entity] of organisationKeys) {
       if (!Object.hasOwn(changes, key)) continue;
       const old = new Map((await read(key, [])).map((row) => [row.id, row]));
-      const revisions = Object.assign(Object.create(null), await read(organisationMeta(entity), {}));
+      const revisions = Object.assign(
+        Object.create(null),
+        await read(organisationMeta(entity), {}),
+      );
       for (const row of changes[key]) {
         const before = old.get(row.id);
         old.delete(row.id);
         if (JSON.stringify(before) === JSON.stringify(row)) continue;
-        enqueueMetadata(s, changes, entity, row, revisions[row.id] || 0, !before);
+        enqueueMetadata(
+          s,
+          changes,
+          entity,
+          row,
+          revisions[row.id] || 0,
+          !before,
+        );
         revisions[row.id] ??= 0;
       }
-      if (old.size) throw new Error("Organisation removals must retain deletion markers.");
+      if (old.size)
+        throw new Error("Organisation removals must retain deletion markers.");
       changes[organisationMeta(entity)] = revisions;
     }
     if (Object.hasOwn(changes, SAVED_COLORS_KEY)) {
@@ -239,10 +337,16 @@ export function createLocalSync(browser, serial) {
     if (!s.organisationBootstrapped) {
       let complete = true;
       for (const [key, entity] of organisationKeys) {
-        const revisions = Object.assign(Object.create(null), await read(organisationMeta(entity), {}));
+        const revisions = Object.assign(
+          Object.create(null),
+          await read(organisationMeta(entity), {}),
+        );
         for (const row of await read(key, [])) {
           if (Object.hasOwn(revisions, row.id)) continue;
-          if (s.pending.length >= 25) { complete = false; break; }
+          if (s.pending.length >= 25) {
+            complete = false;
+            break;
+          }
           enqueueMetadata(s, changes, entity, row, 0, true);
           revisions[row.id] = 0;
         }
@@ -310,8 +414,12 @@ export function createLocalSync(browser, serial) {
       !Number.isSafeInteger(result.cursor) ||
       result.cursor < s.cursor ||
       !Array.isArray(result.changes) ||
-      !Array.isArray(paletteChanges) || !Array.isArray(organisationChanges) ||
-      result.changes.length + paletteChanges.length + organisationChanges.length > 5 ||
+      !Array.isArray(paletteChanges) ||
+      !Array.isArray(organisationChanges) ||
+      result.changes.length +
+        paletteChanges.length +
+        organisationChanges.length >
+        5 ||
       JSON.stringify(result.ack) !==
         JSON.stringify(sent.operations.map((op) => op.op))
     )
@@ -382,8 +490,15 @@ export function createLocalSync(browser, serial) {
       changes[SAVED_COLORS_KEY] = [...colors];
     }
     for (const item of organisationChanges) {
-      const key = organisationKeys.find(([, entity]) => entity === item.entity)?.[0];
-      if (!key || !Number.isSafeInteger(item.rev) || item.rev <= 0 || item.rev > result.cursor)
+      const key = organisationKeys.find(
+        ([, entity]) => entity === item.entity,
+      )?.[0];
+      if (
+        !key ||
+        !Number.isSafeInteger(item.rev) ||
+        item.rev <= 0 ||
+        item.rev > result.cursor
+      )
         throw new Error("Invalid shared organisation revision");
       const row = checkedMetadata(item.entity, item.row);
       const mk = organisationMeta(item.entity);
@@ -394,7 +509,8 @@ export function createLocalSync(browser, serial) {
         enqueueMetadata(s, changes, item.entity, local, 0, true);
         changes[mk][row.id] = 0;
       }
-      if (s.pending.some((p) => p.entity === item.entity && p.id === row.id)) continue;
+      if (s.pending.some((p) => p.entity === item.entity && p.id === row.id))
+        continue;
       const index = changes[key].findIndex((r) => r.id === row.id);
       if (index < 0) changes[key].push(row);
       else changes[key][index] = row;
@@ -418,12 +534,25 @@ export function createLocalSync(browser, serial) {
     if (!s.pending.length && !s.bootstrap.length && !s.more)
       s.lastSync = Date.now();
     changes[SYNC_KEY] = s;
-    if (organisationChanges.length || result.changes.some((item) => hasOrganisation(item.row)))
+    if (
+      organisationChanges.length ||
+      result.changes.some((item) => hasOrganisation(item.row))
+    )
       await ensureOrganisationMigration(storage);
     // Persist received records/cursor/acks together; stale outgoing keys are harmless.
+    if (
+      organisationChanges.some((item) => item.entity === "review-event") ||
+      result.changes.some((item) => item.row.review)
+    )
+      await ensureReviewMigration(storage);
     await storage.set(changes);
     if (ack.size) await storage.remove([...ack].map(pendingKey));
-    return s.pending.length || s.bootstrap.length || !s.organisationBootstrapped || s.more;
+    return (
+      s.pending.length ||
+      s.bootstrap.length ||
+      !s.organisationBootstrapped ||
+      s.more
+    );
   }
   function run() {
     if (flight) return flight;

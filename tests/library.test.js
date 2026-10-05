@@ -181,6 +181,21 @@ test("sidebar loads groups on demand, bounds cards, and preserves focused note d
     },
     runtime: {
       sendMessage: async (msg) => {
+        if (msg.type === "background-features")
+          return { ok: true, capabilities: { saveHighlight: 1, review: 1 } };
+        if (msg.type === "organisation" && msg.action === "read")
+          return {
+            ok: true,
+            collections: [],
+            memberships: [],
+            capabilities: { saveHighlight: 1, review: 1 },
+          };
+        if (msg.type === "organisation" && msg.action === "save-highlight") {
+          data[`annotations:${msg.conversation}`].find(
+            (a) => a.id === msg.highlightId,
+          ).note = msg.note;
+          return { ok: true };
+        }
         if (msg.type === "saved-colors")
           return { ok: true, colors: ["#123456"] };
         if (msg.type === "load") {

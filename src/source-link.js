@@ -1,3 +1,4 @@
+import { REVIEW_EVENTS_KEY } from "./review-data.js";
 import { MEMBERSHIPS_KEY, membershipId } from "./organisation-data.js";
 import { browser } from "./browser.js";
 import { adapterFor } from "./adapters.js";
@@ -69,7 +70,8 @@ export async function linkSource(msg, sender, commit) {
   // deletion plus a new record; offline edits cannot undo the chosen source.
   const replacement = validateBackup({
     format: "glint-backup",
-    version: 4,
+    version: 5,
+    reviewEvents: [],
     collections: [],
     memberships: [],
     annotations: [
@@ -85,13 +87,41 @@ export async function linkSource(msg, sender, commit) {
   })[0];
   rows.splice(index, 1, replacement);
   const changes = { [keyFor(target.conversation)]: rows };
-  const memberships = (await browser.storage.local.get(MEMBERSHIPS_KEY))[MEMBERSHIPS_KEY] || [];
-  const moved = memberships.filter((m) => m.active && m.conversation === row.conversation && m.highlightId === row.id);
-  if (moved.length) changes[MEMBERSHIPS_KEY] = [
-    ...memberships.map((m) => moved.includes(m) ? { ...m, active: false, updatedAt: Date.now() } : m),
-    ...moved.map((m) => ({ ...m, highlightId: replacement.id,
-      id: membershipId(m.conversation, replacement.id, m.collectionId), updatedAt: Date.now() })),
-  ];
+  const events =
+    (await browser.storage.local.get(REVIEW_EVENTS_KEY))[REVIEW_EVENTS_KEY] ||
+    [];
+  const movedEvents = events.filter(
+    (e) => e.conversation === row.conversation && e.highlightId === row.id,
+  );
+  if (movedEvents.length)
+    changes[REVIEW_EVENTS_KEY] = [
+      ...events,
+      ...movedEvents.map((e) => ({
+        ...e,
+        id: crypto.randomUUID(),
+        highlightId: replacement.id,
+      })),
+    ];
+  const memberships =
+    (await browser.storage.local.get(MEMBERSHIPS_KEY))[MEMBERSHIPS_KEY] || [];
+  const moved = memberships.filter(
+    (m) =>
+      m.active &&
+      m.conversation === row.conversation &&
+      m.highlightId === row.id,
+  );
+  if (moved.length)
+    changes[MEMBERSHIPS_KEY] = [
+      ...memberships.map((m) =>
+        moved.includes(m) ? { ...m, active: false, updatedAt: Date.now() } : m,
+      ),
+      ...moved.map((m) => ({
+        ...m,
+        highlightId: replacement.id,
+        id: membershipId(m.conversation, replacement.id, m.collectionId),
+        updatedAt: Date.now(),
+      })),
+    ];
   const library = (await browser.storage.local.get(LIBRARY_KEY))[LIBRARY_KEY];
   if (library)
     changes[LIBRARY_KEY] = [

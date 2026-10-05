@@ -3,7 +3,13 @@ import { element, website } from "./sidebar-ui.js";
 import { LIBRARY_KEY, readConversation } from "./storage.js";
 import { searchHighlights } from "./highlight-search.js";
 
-export function makeSearch({ browser, jump, onActive }) {
+export function makeSearch({
+  browser,
+  jump,
+  onActive,
+  selection,
+  filterRows = async () => (row) => !row.archived,
+}) {
   const node = element("section", { className: "search" });
   const label = element("label", {
     className: "search-label",
@@ -86,6 +92,7 @@ export function makeSearch({ browser, jump, onActive }) {
       on: { click: () => void jump(row) },
     });
     button.append(source, title, quote);
+    if (selection) item.append(selection.checkbox(row));
     item.append(button);
     if (row.note)
       item.append(
@@ -127,12 +134,15 @@ export function makeSearch({ browser, jump, onActive }) {
       const loaded = summaries || (await loadSummaries());
       if (token !== version) return;
       summaries = loaded;
+      const include = await filterRows();
+      if (token !== version) return;
       const response = await searchHighlights(
         summaries,
         readConversation,
         query,
         position,
         () => token !== version,
+        include,
       );
       if (token !== version) return;
       const batch = response.results || [];

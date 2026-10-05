@@ -65,6 +65,7 @@ button,input{font:inherit;box-sizing:border-box}button{cursor:pointer}button:foc
 .palette-details{border-top:1px solid var(--line);padding:12px 13px 13px}.caption{font-size:10px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin:0 0 9px}.extra-swatches{margin-bottom:12px}
 .saved-section{border-top:1px solid var(--line);padding-top:11px;margin-bottom:13px}.saved-swatches{max-height:112px;overflow-y:auto;gap:8px}.saved-colour{display:flex;align-items:center;gap:4px}.delete-saved-colour{display:grid;place-items:center;flex:none;width:24px;height:28px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--muted);font-size:18px;line-height:1}.delete-saved-colour:hover{background:var(--raised);color:var(--danger)}
 .custom{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.custom input[type=color]{width:32px;height:32px;padding:3px;border:1px solid var(--line);border-radius:6px;background:var(--raised)}.custom input[type=text]{width:82px;min-width:0;height:32px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--raised);color:var(--ink);font:12px/1.4 ui-monospace,monospace}.apply{height:32px;background:#d9e7ff;color:#182538;border:0;border-radius:6px;padding:6px 9px;font-size:11px;font-weight:700}.apply:hover{background:#edf4ff}
+.organise-saved{border-top:1px solid var(--line);margin-top:12px;padding-top:10px;display:flex;gap:6px;flex-wrap:wrap}.organise-saved button,.organise-saved select{background:var(--raised);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:6px}.organise-saved select{max-width:230px}
 .status{position:fixed;bottom:20px;left:20px;background:#202630;color:white;padding:12px;border-radius:8px;font:14px system-ui;z-index:2147483647}[hidden]{display:none!important}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 @media(prefers-color-scheme:dark){.palette{--surface:#252d38;--raised:#374251;--line:#546173;box-shadow:0 18px 44px #0009,0 3px 10px #0006}}
@@ -335,8 +336,63 @@ removeButton.hidden = true;
 removeButton.addEventListener("mousedown", (event) => event.preventDefault());
 removeButton.addEventListener("click", () => void editHighlights("delete"));
 shadow.querySelector(".toolbar").append(removeButton);
+const organiseGroup = document.createElement("div");
+organiseGroup.className = "organise-saved";
+organiseGroup.hidden = true;
+const organiseTarget = document.createElement("select");
+organiseTarget.setAttribute("aria-label", "Saved highlight to organise");
+const organiseButton = document.createElement("button");
+organiseButton.textContent = "Organise highlight…";
+organiseGroup.append(organiseTarget, organiseButton);
+paletteDetails.append(organiseGroup);
+organiseButton.addEventListener("click", async () => {
+  if (
+    !extensionActive ||
+    adapter.identity() !== conversation ||
+    paletteConversation !== conversation
+  )
+    return;
+  const id = editingIds.length === 1 ? editingIds[0] : organiseTarget.value;
+  if (!id) {
+    notify("Choose one saved highlight to organise.");
+    return;
+  }
+  try {
+    const row = annotations.find((a) => a.id === id);
+    if (!row || !annotationRangeValid(row, previewRoots()))
+      throw new Error("The passage changed. Select it again.");
+    const result = await browser.runtime.sendMessage({
+      type: "open-organiser",
+      conversation,
+      id,
+    });
+    if (!result?.ok)
+      throw new Error(
+        result?.error || "Could not open the organisation editor.",
+      );
+    dismissPalette();
+  } catch (error) {
+    reportError(error);
+  }
+});
 function showPalette(rect) {
   if (!extensionActive) return;
+  organiseGroup.hidden = !editingIds.length;
+  organiseTarget.hidden = editingIds.length < 2;
+  organiseTarget.replaceChildren();
+  if (editingIds.length > 1) {
+    const prompt = document.createElement("option");
+    prompt.value = "";
+    prompt.textContent = "Choose one highlight…";
+    organiseTarget.append(prompt);
+    for (const id of editingIds) {
+      const row = annotations.find((a) => a.id === id);
+      const option = document.createElement("option");
+      option.value = id;
+      option.textContent = row?.anchor.exact.slice(0, 80) || id;
+      organiseTarget.append(option);
+    }
+  }
   removeButton.hidden = !editingIds.length;
   removeButton.querySelector("span").textContent =
     editingIds.length > 1
@@ -626,7 +682,12 @@ async function save(color = "yellow") {
       scope: info.scope,
       ...(info.source ? { source: info.source } : {}),
       anchor,
-      context: captureContext({ ...info, range, provider: adapter.name }),
+      context: captureContext({
+        ...info,
+        range,
+        provider: adapter.name,
+        questionRoot: adapter.contextQuestion(info.root),
+      }),
       color,
       note: "",
       url: location.href,
@@ -932,6 +993,38 @@ onMessage((msg) => {
     return Promise.resolve({
       ok: false,
       reason: "Glint was reloaded. Refresh this page to highlight again.",
+    });
+  if (msg.type === "context-capture")
+    return (async () => {
+      if (
+        msg.url !== location.href ||
+        msg.conversation !== adapterFor().identity()
+      )
+        return { ok: false, reason: "The page changed. Preview again." };
+      await reload();
+      if (!extensionActive)
+        return { ok: false, reason: "Refresh this page first." };
+      const row = annotations.find((a) => a.id === msg.id);
+      if (!row || !annotationRangeValid(row, previewRoots()))
+        return {
+          ok: false,
+          reason: "Open the original source and load the saved passage first.",
+        };
+      const range = ranges.get(row.id),
+        info = scopeForRange(range);
+      return {
+        ok: true,
+        document: recoveryDocument,
+        context: captureContext({
+          ...info,
+          range,
+          provider: adapter.name,
+          questionRoot: adapter.contextQuestion(info.root),
+        }),
+      };
+    })().catch((error) => {
+      reportError(error);
+      return { ok: false, reason: error.message };
     });
   if (msg.type === "source-link-match") {
     if (

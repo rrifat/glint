@@ -122,6 +122,8 @@ async function harness(url = "https://new-provider.example/new") {
         title: "Saved conversation",
         url: "https://old-provider.example/old",
         count: 3,
+        activeCount: 3,
+        archivedCount: 0,
         updatedAt: 1,
       },
     ],

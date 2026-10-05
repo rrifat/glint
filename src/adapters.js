@@ -6,6 +6,9 @@ export class GenericAdapter {
   get previewSelector() {
     return "";
   }
+  contextQuestion() {
+    return null;
+  }
   documentRoot() {
     return null;
   }
@@ -111,6 +114,19 @@ export class ChatGPTAdapter extends GenericAdapter {
       ),
     ];
     return ids.length === 1 ? ids[0] : null;
+  }
+  contextQuestion(root) {
+    if (this.name !== "chatgpt" || root === document.body || this.source(root))
+      return null;
+    const parentId = root.getAttribute("data-parent-message-id");
+    if (!parentId) return null;
+    const questions = this.roots().filter(
+      (node) =>
+        this.messageId(node) === parentId &&
+        node.getAttribute("data-message-author-role") === "user" &&
+        !node.closest(this.previewSelector),
+    );
+    return questions.length === 1 ? questions[0] : null;
   }
   identity(url = location.href) {
     const parsed = new URL(url);

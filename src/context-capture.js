@@ -1,6 +1,6 @@
 // Readable snapshots are independent of the exact restoration anchor.
 const excluded =
-  'script,style,noscript,input,textarea,select,[contenteditable]:not([contenteditable="false"]),[data-ph-ui],[hidden],[aria-hidden="true"],nav,header,footer,aside';
+  'script,style,noscript,input,textarea,select,[contenteditable]:not([contenteditable="false"]),[data-ph-ui],[hidden],[aria-hidden="true"],nav,header,footer';
 const paragraphs = "p,li,pre,blockquote";
 function readable(node, scope, extra) {
   if (
@@ -43,6 +43,7 @@ export function captureContext({
   exclude = "",
   source,
   provider = "web",
+  questionRoot = null,
   capturedAt = Date.now(),
 }) {
   const snapshot = {
@@ -93,6 +94,15 @@ export function captureContext({
     add("heading", heading);
     add("before", before);
     add("after", after);
+    if (
+      questionRoot &&
+      !source &&
+      readable(questionRoot, questionRoot, exclude)
+    ) {
+      const question = boundedText(questionRoot, 2000, exclude);
+      if (question.text) snapshot.question = question.text;
+      if (question.truncated) snapshot.truncated.push("question");
+    }
     // A validated file name is a genuine location; never invent PDF page numbers.
     if (source?.name) {
       const chars = Array.from(source.name);
@@ -103,7 +113,9 @@ export function captureContext({
       snapshot.before && snapshot.after && !snapshot.truncated.length
         ? "complete"
         : Object.keys(snapshot).some((key) =>
-              ["heading", "before", "after", "location"].includes(key),
+              ["heading", "before", "after", "question", "location"].includes(
+                key,
+              ),
             )
           ? "partial"
           : "missing";

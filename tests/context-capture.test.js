@@ -34,6 +34,16 @@ test("context stays in source scope and bounds Unicode without splitting charact
   assert.equal(result.method, "document");
   validateContext(result);
 });
+test("document context remains readable inside a provider side panel", () => {
+  const result = capture(
+    '<aside><main><p>Before</p><p id="quote">Quote</p><p>After</p></main></aside>',
+    { scope: "document", source: { name: "notes.md" }, provider: "chatgpt" },
+  );
+  assert.equal(result.before, "Before");
+  assert.equal(result.after, "After");
+  assert.equal(result.location, "notes.md");
+  assert.equal(result.status, "complete");
+});
 test("missing context remains usable and never invents a related question", () => {
   const result = capture('<main><p id="quote">Quote</p></main>', {
     provider: "chatgpt",

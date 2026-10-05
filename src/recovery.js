@@ -55,7 +55,7 @@ export function recoveryCopies(
       skipped++;
       continue;
     }
-    const { source: _source, ...original } = row;
+    const { source: _source, review: _review, ...original } = row;
     rows.push({
       ...original,
       id: uuid(),

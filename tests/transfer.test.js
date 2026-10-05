@@ -119,7 +119,7 @@ test("malformed or unsafe imports are rejected before reading storage", async ()
   }
   assert.throws(
     () =>
-      validateBackup({ format: "glint-backup", version: 5, annotations: [] }),
+      validateBackup({ format: "glint-backup", version: 6, annotations: [] }),
     /version 1/,
   );
 });

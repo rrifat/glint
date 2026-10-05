@@ -12,6 +12,8 @@ export function summarize(conversation, rows) {
         title: latest.title,
         url: latest.url,
         count: rows.length,
+        activeCount: rows.filter((row) => !row.archived).length,
+        archivedCount: rows.filter((row) => row.archived).length,
         updatedAt: latest.createdAt,
       }
     : null;
