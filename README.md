@@ -156,3 +156,44 @@ If Helium reports **Extension context invalidated**, an already-open page still 
 ### Saved context (R1 development)
 
 New highlights also save an available nearby heading and neighbouring paragraphs, bounded to 1,000 Unicode characters each. Open **Show context** on a popup/sidebar card to read the snapshot and its captured time, availability and shortening status. Existing highlights are retained without inventing context. Supported file snapshots include the file name; related questions and PDF page numbers are not guessed. Anonymous/page-wide provider highlights currently report unavailable context. Reload Glint and existing pages after rebuilding to see these changes. Explicit enrichment/replacement of older snapshots is still pending.
+
+### Optional local English recall (development)
+
+Glint now offers **Mac-native recall drafts**, with controls in the existing browser editor. Qwen3-0.6B chooses a phrase from your saved quotation; Glint makes a fill-in-the-blank question and keeps the original quotation as the answer. This first implementation does not generate summaries, titles, topics, translations or free-form answers. It is disabled by default and does not run when you highlight text.
+
+To try it after updating the extension and the **Glint for Mac** app:
+
+1. Open the updated app and choose **Set up English recall (about 651 MB)**. This optional operation downloads pinned official Qwen GGUF weights and a llama.cpp runtime, verifies their sizes and SHA-256 checksums, and registers the separate recall helper. It does not enable AI, change highlights or modify the sync database. Allow roughly 1.5 GB of free disk space during setup/repair for staging and cached assets.
+2. In Glint, open a highlight's **Edit highlight → Local recall · English** section and choose **Enable local recall**. Firefox asks for its optional native-messaging permission; Chromium already declares it. Enablement is specific to each browser profile and is excluded from export/sync.
+3. Choose **Generate recall draft**. Check and edit the proposed question. **Accept draft** fills the local review draft; **Save changes** persists it. **Review later** stays a separate choice. **Regenerate**, **Discard draft** and **Cancel generation** preserve your existing review fields. Disable local recall to prevent further generation; accepted review material and downloaded files remain available.
+
+Requires macOS **13.3+** and an English highlight. For highlights shorter than eight words, Glint also uses saved English excerpts from **before and after** the highlight, when available. Check **Show context** to see the saved snapshot. The highlight and usable excerpts must supply at least eight words together; otherwise the panel explains what is missing before starting the model. Older highlights without saved context are not automatically enriched. A Latin-script guard is not a language detector; mixed-script context keeps its English-looking excerpts without translating or changing the stored snapshot. Weak or unrelated context can still produce an unhelpful exercise; inspect every preview. Manual review remains available if setup, permission, generation or saving fails.
+
+Only the saved quotation, selected surrounding excerpts for short highlights, and a bounded list of phrases from the quotation go to the native helper. Each excerpt is capped at 300 UTF-16 code units; total source input, including labels, stays within 1,200. No whole library, notes, headings or related questions are sent. Generation has no network requests, tools or source-controlled executable paths. The helper launches a fresh CPU process with two threads and low priority, allows one inference at a time across browsers, and terminates it on cancellation, browser-port closure or a 30-second timeout. No model, AI framework or remote scripts are bundled in the extension. Optional setup stores assets under `~/Library/Application Support/GlintRecall`; later repairs reuse verified cached files. The browser and sync helper have no idle model process.
+
+Source integrity is checked independently of the model: it returns only a candidate number or `NONE`. Glint constructs the question from the quotation and any selected context clues; the answer stays the exact original highlight. Acceptance rechecks source identity/revision and saved review material, and preserves concurrent manual edits. Accepted drafts keep model/source/time metadata using the existing format-5 review records. The source-gap-v2 revision includes the English context excerpts actually used; notes and unused context fields are excluded. Existing source-gap-v1 drafts retain their original revision checks. Generated answers and recall fields continue to use normal backup/sync handling; model files, enablement and temporary drafts do not. This short-context fix uses the existing native protocol and model files: reload the extension, without downloading the model again.
+
+#### Evaluation and verification
+
+The initial free-form trials failed grounding and missing-information handling. [Earlier Node outputs](docs/evaluations/qwen3-0.6b-results.json) and [English/native alternatives](docs/evaluations/english-native-recall-results.json) preserve those failures; they do not represent the current candidate-selection task. The [source-gap evaluation](docs/evaluations/native-source-gap-results.json) contains 16 development examples followed by 12 new examples: 14/16 and 10/12 produced source-exact exercises, with two short passages refused in each set under the original quotation-only rule. The subsequent short-context fix passed real-model Helium and Zen checks for “needle or take a jab at,” using the saved English sentence as a clue and preserving the mixed English/Bengali snapshot. These checks establish source integrity for the tested examples, not general educational quality.
+
+Native evaluation used official [Qwen3 GGUF weights](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF) and pinned [llama.cpp b11429](https://github.com/ggml-org/llama.cpp/releases/tag/b11429). Child-process peak RSS was about 902 MiB in the later 12-case run, including mapped weights. These measurements exclude the browser and helper; overall responsiveness and RAM on an 8 GB Mac remain unprofiled. The model is small by parameter count, not negligible in RAM. An earlier first launch took about 20 seconds; subsequent standalone timings are not a first-launch guarantee.
+
+Disposable Helium acceptance exercises actual setup and the real model, editable preview, acceptance/save, preserved quotes/notes/highlight registry, opt-in review and disable/manual editing. Disposable Zen 1.23b also passed real native generation/Accept/Save/disable with native permission pregranted only in the test extension, plus core highlighting/search/file-isolation checks. Firefox optional permission/error flows are covered by DOM tests. Interactive Firefox permission prompts, Intel execution, screen-reader acceptance and full resource profiling remain outstanding. Existing personal browser installations, native registrations and databases were unchanged. The Firefox test created a uniquely named temporary native registration and removed it in finally.
+
+Reproduce candidate evaluation with external verified assets:
+
+```sh
+node scripts/evaluate-native-recall.js /path/to/native-assets /private/tmp/glint-candidates --candidates
+node scripts/evaluate-native-recall.js /path/to/native-assets /private/tmp/glint-heldout --candidates --fixture=tests/fixtures/english-recall-heldout.json
+```
+
+`native-assets` contains `Qwen3-0.6B-Q8_0.gguf`, the verified architecture archive and its extracted runtime. `scripts/browser-recall-smoke.js /path/to/chromium /path/to/native-assets` uses a temporary profile/support root, runs the production installer and real native helper, and captures light/dark/narrow previews. Earlier evaluators remain separate experiments. Dependencies for the Node/Transformers experiment are not application dependencies.
+
+To include real native recall in the disposable Firefox regression flow (pregranted fixture permission; temporary unique native registration is removed afterwards):
+
+```sh
+node scripts/firefox-smoke.js /path/to/zen --recall-assets=/path/to/native-assets
+```
+
+Add `--short-context` to either browser smoke command to exercise short-input refusal, saved-context recovery and the exact phrase answer with the real model.

@@ -1,4 +1,5 @@
 import { reviewChanges } from "./review-service.js";
+import { recallSource } from "./recall-source.js";
 import { REVIEW_EVENTS_KEY, ensureReviewMigration } from "./review-data.js";
 import { enrichContext } from "./context-enrichment.js";
 import { backgroundFeatures } from "./background-features.js";
@@ -137,6 +138,20 @@ async function openSavedHighlight(msg, sender) {
   });
 }
 onMessage((msg, sender) => {
+  if (msg?.type === "recall-source") {
+    if (sender?.url?.split("?")[0] !== browser.runtime.getURL("sidebar.html"))
+      return Promise.reject(new Error("Generate local recall from Glint."));
+    return serial(async () => {
+      try {
+        return {
+          ok: true,
+          source: await recallSource(browser.storage.local, msg),
+        };
+      } catch (error) {
+        return { ok: false, error: error.message };
+      }
+    });
+  }
   if (msg?.type === "background-features") {
     if (
       !syncUI(sender) ||

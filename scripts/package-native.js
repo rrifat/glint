@@ -29,6 +29,9 @@ for (const file of [
   "Contents/Info.plist",
   "Contents/MacOS/GlintSetup",
   "Contents/Resources/glint-sync",
+  "Contents/Resources/glint-recall",
+  "Contents/Resources/recall-model.json",
+  "Contents/Resources/recall-task.json",
   "Contents/Resources/browsers.json",
   "Contents/Resources/release.json",
 ]) {
@@ -45,6 +48,7 @@ if (JSON.stringify(bundled) !== JSON.stringify(release))
 for (const file of [
   "Contents/MacOS/GlintSetup",
   "Contents/Resources/glint-sync",
+  "Contents/Resources/glint-recall",
 ])
   execFileSync("xcrun", [
     "lipo",
@@ -54,7 +58,11 @@ for (const file of [
     "x86_64",
   ]);
 if (signing) {
-  for (const file of [join(app, "Contents/Resources/glint-sync"), app])
+  for (const file of [
+    join(app, "Contents/Resources/glint-sync"),
+    join(app, "Contents/Resources/glint-recall"),
+    app,
+  ])
     execFileSync(
       "codesign",
       [
@@ -90,7 +98,7 @@ const folder = join(work, `glint-${release.version}-macos-universal`);
 await cp(app, join(folder, "Glint for Mac.app"), { recursive: true });
 await writeFile(
   join(folder, "Start here.txt"),
-  `Glint for Mac ${release.version}\n\n1. Move Glint for Mac.app to Applications and open it.\n2. Click Set up browsers.\n3. In each browser, open Glint > Sync on this Mac > Connect this browser.\n\nOpen the app again to repair connections or install an updated helper.\nSetup preserves existing highlights and the shared database. No Terminal commands or extension IDs are needed for the configured Glint release.\n\n${notary ? "Signed and notarized." : "PREVIEW: This download has not been notarized for public distribution."}\n`,
+  `Glint for Mac ${release.version}\n\n1. Move Glint for Mac.app to Applications and open it.\n2. Click Set up browsers.\n3. In each browser, open Glint > Sync on this Mac > Connect this browser.\n\nOptional English recall (macOS 13.3+): Click Set up English recall in the app to download about 651 MB of model/runtime assets. In Glint, open Edit highlight > Local recall, enable it, then Generate recall draft. Check the preview, Accept draft and Save changes. This feature creates fill-in-the-blank exercises; it does not generate summaries. Downloads happen only during explicit setup; generation stays on this Mac and exits after each request.\n\nOpen the app again to repair connections or install an updated helper.\nSetup preserves existing highlights and the shared database. No Terminal commands or extension IDs are needed for the configured Glint release.\n\n${notary ? "Signed and notarized." : "PREVIEW: This download has not been notarized for public distribution."}\n`,
 );
 const name = `glint-${release.version}-macos-universal${publicRelease ? "" : "-preview"}.zip`;
 const archive = join(work, name);

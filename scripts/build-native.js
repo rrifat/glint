@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, readFile, writeFile, copyFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile, copyFile, rename } from "node:fs/promises";
 import { resolve } from "node:path";
 import { releaseConfig } from "./release-config.js";
 if (process.platform !== "darwin") {
@@ -47,6 +47,13 @@ const architectures = process.argv.includes("--universal")
   ? ["arm64", "x86_64"]
   : [process.arch === "arm64" ? "arm64" : "x86_64"];
 const compilationCommands = [];
+async function replaceExecutable(source, destination) {
+  // Replace the inode atomically: macOS can retain the old code-signing cache
+  // when an already executed Mach-O is overwritten in place.
+  const staged = `${destination}.staged-${process.pid}`;
+  await copyFile(source, staged);
+  await rename(staged, destination);
+}
 const swiftCompiler = execFileSync("xcrun", ["-f", "swiftc"], {
   encoding: "utf8",
 }).trim();
@@ -56,8 +63,20 @@ const sdk = execFileSync("xcrun", ["--show-sdk-path"], {
 const hostArchitecture = process.arch === "arm64" ? "arm64" : "x86_64";
 for (const [name, inputs] of [
   ["glint-sync", ["native/GlintSync.swift"]],
-  ["GlintSetup", ["native/SetupCore.swift", "native/GlintSetup.swift"]],
+  ["glint-recall", ["native/RecallHost.swift"]],
+  [
+    "GlintSetup",
+    [
+      "native/SetupCore.swift",
+      "native/RecallSetup.swift",
+      "native/GlintSetup.swift",
+    ],
+  ],
 ]) {
+  const targetFlags = [
+    ...flags,
+    ...(name === "glint-recall" ? ["-parse-as-library"] : []),
+  ];
   const outputs = [];
   for (const arch of architectures) {
     const output = `build/native/${name}-${arch}`;
@@ -66,7 +85,7 @@ for (const [name, inputs] of [
       [
         "swiftc",
         "-O",
-        ...flags,
+        ...targetFlags,
         "-target",
         `${arch}-apple-macosx11.0`,
         "-module-cache-path",
@@ -80,17 +99,18 @@ for (const [name, inputs] of [
     outputs.push(output);
   }
   const output =
-    name === "glint-sync"
-      ? "build/native/glint-sync"
-      : `${app}/MacOS/GlintSetup`;
-  if (outputs.length === 1) await copyFile(outputs[0], output);
-  else
-    execFileSync("xcrun", ["lipo", "-create", ...outputs, "-output", output]);
+    name !== "GlintSetup" ? `build/native/${name}` : `${app}/MacOS/GlintSetup`;
+  if (outputs.length === 1) await replaceExecutable(outputs[0], output);
+  else {
+    const staged = `${output}.staged-${process.pid}`;
+    execFileSync("xcrun", ["lipo", "-create", ...outputs, "-output", staged]);
+    await rename(staged, output);
+  }
   // SourceKit needs the complete target's source list, not single-file fallback flags.
   const argumentsForEditor = [
     swiftCompiler,
     "-O",
-    ...flags,
+    ...targetFlags,
     "-target",
     `${hostArchitecture}-apple-macosx11.0`,
     "-sdk",
@@ -108,7 +128,19 @@ for (const [name, inputs] of [
       arguments: argumentsForEditor,
     });
 }
-await copyFile("build/native/glint-sync", `${app}/Resources/glint-sync`);
+await replaceExecutable(
+  "build/native/glint-sync",
+  `${app}/Resources/glint-sync`,
+);
+await replaceExecutable(
+  "build/native/glint-recall",
+  `${app}/Resources/glint-recall`,
+);
+await copyFile(
+  "config/recall-model.json",
+  `${app}/Resources/recall-model.json`,
+);
+await copyFile("config/recall-task.json", `${app}/Resources/recall-task.json`);
 await copyFile("native/browsers.json", `${app}/Resources/browsers.json`);
 await writeFile(
   `${app}/Resources/release.json`,

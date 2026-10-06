@@ -1,8 +1,17 @@
 // Installed-extension tests in a disposable Firefox/Zen profile. Uses a local TLS fixture and openssl.
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
-import { mkdtemp, mkdir, writeFile, readFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import {
+  mkdtemp,
+  mkdir,
+  writeFile,
+  readFile,
+  cp,
+  readdir,
+  unlink,
+} from "node:fs/promises";
+import { tmpdir, homedir } from "node:os";
+import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import net from "node:net";
 import { createServer } from "node:http";
@@ -51,10 +60,10 @@ const fileServer = createTLS(
 await new Promise((r) => fileServer.listen(0, "127.0.0.1", r));
 const fileURL = `https://chatgpt.com:${fileServer.address().port}/c/firefox-files`;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-async function until(fn) {
+async function until(fn, timeout = 20000) {
   let last;
-  const deadline = Date.now() + 20000;
-  for (let i = 0; i < 120 && Date.now() < deadline; i++) {
+  const deadline = Date.now() + timeout;
+  for (let i = 0; i < Math.ceil(timeout / 100) && Date.now() < deadline; i++) {
     try {
       const value = await fn();
       if (value) return value;
@@ -205,8 +214,69 @@ async function firefox(extension) {
 }
 
 let zen;
+let recallRegistration;
 try {
-  zen = await firefox(resolve("dist"));
+  const recallAssets = process.argv
+    .find((value) => value.startsWith("--recall-assets="))
+    ?.slice("--recall-assets=".length);
+  let extension = resolve("dist");
+  if (recallAssets) {
+    extension = join(work, "extension");
+    await cp(resolve("dist"), extension, { recursive: true });
+    const manifest = JSON.parse(
+      await readFile(join(extension, "manifest.json"), "utf8"),
+    );
+    // Native permission UI is tested separately; pregrant only in this fixture.
+    manifest.permissions.push("nativeMessaging");
+    manifest.optional_permissions = manifest.optional_permissions.filter(
+      (p) => p !== "nativeMessaging",
+    );
+    if (!manifest.optional_permissions.length)
+      delete manifest.optional_permissions;
+    await writeFile(join(extension, "manifest.json"), JSON.stringify(manifest));
+    const host = `com.glint.test_${randomUUID().replaceAll("-", "")}`;
+    for (const file of await readdir(extension))
+      if (file.endsWith(".js")) {
+        const path = join(extension, file);
+        await writeFile(
+          path,
+          (await readFile(path, "utf8")).replaceAll(
+            '"com.glint.recall"',
+            JSON.stringify(host),
+          ),
+        );
+      }
+    const support = join(work, "support");
+    execFileSync(
+      resolve("build/native/Glint for Mac.app/Contents/MacOS/GlintSetup"),
+      [
+        "--install-recall",
+        `--support-root=${support}`,
+        `--assets-root=${recallAssets}`,
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    const hosts = join(
+      homedir(),
+      "Library/Application Support/Mozilla/NativeMessagingHosts",
+    );
+    await mkdir(hosts, { recursive: true });
+    const registration = join(hosts, `${host}.json`);
+    // Unique temporary test registration, never overwriting installed Glint.
+    await writeFile(
+      registration,
+      JSON.stringify({
+        name: host,
+        description: "Disposable Glint recall test",
+        type: "stdio",
+        path: join(support, "GlintRecall/glint-recall"),
+        allowed_extensions: ["persistent-highlighter@local"],
+      }),
+      { flag: "wx", mode: 0o600 },
+    );
+    recallRegistration = registration;
+  }
+  zen = await firefox(extension);
   const control = (await zen.command("WebDriver:GetWindowHandle")).value;
   const source = (await zen.command("WebDriver:NewWindow", { type: "tab" }))
     .handle;
@@ -472,8 +542,181 @@ try {
   console.log(
     "PASS: installed Firefox Markdown/PDF source isolation, same-quote copies, same-name files, reload, PDF transparency and version 4 export.",
   );
+  if (recallAssets) {
+    const shortContext = process.argv.includes("--short-context");
+    const passage = shortContext
+      ? "needle or take a jab at"
+      : "The visitor pass is valid for seven days. It can be extended once, but an extension requires approval from the reception desk.";
+    const context = {
+      before: "For example, instead of:",
+      after:
+        "He was trying to provoke me with those comments.ওই মন্তব্যগুলো দিয়ে সে আমাকে উসকে দেওয়ার চেষ্টা করছিল।",
+      capturedAt: Date.now(),
+      method: "provider",
+      status: "complete",
+      truncated: [],
+    };
+    await switchTo(source);
+    await zen.evaluate(
+      `document.body.insertAdjacentHTML('beforeend', '<p>'+${JSON.stringify(passage)}+'</p>')`,
+    );
+    await switchTo(control);
+    const row = {
+      id: "zen-recall",
+      conversation: "chatgpt:conversation:firefox-files",
+      provider: "chatgpt",
+      scope: "conversation",
+      messageId: null,
+      anchor: {
+        exact: passage,
+        prefix: "",
+        suffix: "",
+        start: 0,
+        end: passage.length,
+      },
+      color: "green",
+      note: "Keep my note",
+      url: fileURL,
+      title: "English recall fixture",
+      createdAt: Date.now(),
+    };
+    assert.equal(
+      (
+        await zen.send({
+          type: "save",
+          conversation: row.conversation,
+          annotation: row,
+        })
+      ).ok,
+      true,
+    );
+    const target = await zen.evaluate(
+      `(async()=> (await browser.tabs.query({})).find(t=>t.url===${JSON.stringify(fileURL)}).id)()`,
+    );
+    const uuid = await zen.evaluate("new URL(location.href).host");
+    await zen.command("WebDriver:Navigate", {
+      url: `moz-extension://${uuid}/sidebar.html?tab=${target}&edit=${row.id}`,
+    });
+    await until(() =>
+      zen.evaluate(
+        '!!document.querySelector(".local-recall") && !document.querySelector(".local-recall button").disabled',
+      ),
+    );
+    if (shortContext) {
+      const refused = await zen.send({
+        type: "recall-source",
+        conversation: row.conversation,
+        id: row.id,
+      });
+      assert.equal(refused.ok, false);
+      assert.match(refused.error, /saved English before\/after context/);
+      assert.equal(
+        (
+          await zen.send({
+            type: "update",
+            conversation: row.conversation,
+            id: row.id,
+            context,
+          })
+        ).ok,
+        true,
+      );
+      await zen.evaluate('document.querySelector(".saved-context").open=true');
+      await until(() =>
+        zen.evaluate(
+          'document.querySelector(".context-body").textContent.includes("He was trying to provoke me")',
+        ),
+      );
+    }
+    const button = (text) =>
+      `[...document.querySelectorAll(".local-recall button")].find(b=>b.textContent===${JSON.stringify(text)})`;
+    await zen.evaluate('document.querySelector(".local-recall").open=true');
+    await zen.evaluate(`${button("Enable local recall")}.click()`);
+    await until(() =>
+      zen.evaluate(
+        'document.querySelector(".local-recall [role=status]").textContent.startsWith("Ready.")',
+      ),
+    );
+    console.log("Firefox native recall enabled.");
+    const started = Date.now();
+    await zen.evaluate(`${button("Generate recall draft")}.click()`);
+    await until(async () => {
+      if (
+        await zen.evaluate('!document.querySelector(".recall-proposal").hidden')
+      )
+        return true;
+      const status = await zen.evaluate(
+        'document.querySelector(".local-recall [role=status]").textContent',
+      );
+      if (!status.startsWith("Generating")) throw new Error(status);
+    }, 40000);
+    const durationMs = Date.now() - started;
+    assert.equal(
+      await zen.evaluate(
+        'document.querySelector(".review-field textarea").value',
+      ),
+      "",
+    );
+    assert.equal(
+      await zen.evaluate(
+        'document.querySelector(".recall-source-answer").textContent',
+      ),
+      passage,
+    );
+    await zen.evaluate(`${button("Accept draft")}.click()`);
+    await until(() =>
+      zen.evaluate(
+        'document.querySelector(".local-recall [role=status]").textContent.startsWith("Accepted")',
+      ),
+    );
+    assert.equal(
+      await zen.evaluate(
+        'document.querySelector(".review-toggle input").checked',
+      ),
+      false,
+    );
+    await zen.evaluate('document.querySelector(".save-note").click()');
+    const saved = await until(async () => {
+      const r = await zen.evaluate(
+        `(async()=> (await browser.storage.local.get(${JSON.stringify("annotations:" + row.conversation)}))[${JSON.stringify("annotations:" + row.conversation)}].find(r=>r.id===${JSON.stringify(row.id)}))()`,
+      );
+      return r.review?.generated && r;
+    });
+    assert.equal(saved.anchor.exact, passage);
+    assert.equal(saved.note, "Keep my note");
+    assert.equal(saved.review.answer, passage);
+    assert.equal(saved.review.enabled, false);
+    assert.match(saved.review.question, /\[blank\]/);
+    if (shortContext) {
+      assert.match(saved.review.question, /He was trying to provoke me/);
+      assert.doesNotMatch(saved.review.question, /[\p{Script=Bengali}]/u);
+      assert.equal(saved.context.after, context.after);
+    }
+    await zen.evaluate(`${button("Disable local recall")}.click()`);
+    await until(() =>
+      zen.evaluate(
+        `${button("Enable local recall")}.textContent==='Enable local recall'`,
+      ),
+    );
+    await writeFile(
+      join(work, "recall-acceptance.json"),
+      JSON.stringify({ durationMs, saved }, null, 2),
+    );
+    console.log(
+      `PASS: installed Firefox real native model, source-exact preview, Accept/Save, preserved notes/anchors and review opt-in, disable (${durationMs} ms). Permission pregranted only in fixture.`,
+    );
+  }
   console.log("Isolated profile:", work);
+} catch (error) {
+  if (zen)
+    console.error(
+      await zen
+        .evaluate("document.body.innerText")
+        .catch(() => "No page diagnostics"),
+    );
+  throw error;
 } finally {
+  if (recallRegistration) await unlink(recallRegistration).catch(() => {});
   zen?.close();
   for (const child of children) child.kill();
   server.close();

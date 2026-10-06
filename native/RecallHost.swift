@@ -1,0 +1,288 @@
+import Darwin
+import Foundation
+
+// Separate from GlintSync: no library/database access, downloads or server.
+// Browser port EOF, cancellation and timeout all terminate the inference child.
+struct RecallFailure: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+final class RecallHost {
+    let root = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+        .deletingLastPathComponent()
+    let state = NSLock(), output = NSLock()
+    var active: String?, child: Process?, cancelled = false, closed = false
+    func object(_ name: String) throws -> [String: Any] {
+        guard
+            let value = try JSONSerialization.jsonObject(
+                with: Data(contentsOf: root.appendingPathComponent(name))) as? [String: Any]
+        else { throw RecallFailure(message: "Run Set up English recall in Glint for Mac.") }
+        return value
+    }
+    func ready() throws -> [String: Any] {
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        guard os.majorVersion > 13 || os.majorVersion == 13 && os.minorVersion >= 3 else {
+            throw RecallFailure(
+                message: "Local recall needs macOS 13.3 or later. Manual review remains available.")
+        }
+        let model = try object("recall-model.json")
+        let receipt = try object("receipt.json")
+        guard model["protocol"] as? Int == 1, receipt["protocol"] as? Int == 1,
+            receipt["revision"] as? String == model["revision"] as? String,
+            receipt["modelSha256"] as? String == model["modelSha256"] as? String
+        else { throw RecallFailure(message: "Update local recall using Glint for Mac.") }
+        let file = root.appendingPathComponent("assets/model.gguf")
+        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular,
+            (attributes[.size] as? NSNumber)?.int64Value
+                == (model["modelBytes"] as? NSNumber)?.int64Value,
+            (attributes[.modificationDate] as? Date)?.timeIntervalSince1970 == receipt[
+                "modelModified"] as? Double,
+            FileManager.default.isExecutableFile(
+                atPath: root.appendingPathComponent("assets/llama-b11429/llama-completion").path)
+        else {
+            throw RecallFailure(
+                message: "The local model is missing or changed. Run Set up English recall again.")
+        }
+        return model
+    }
+    func send(_ value: [String: Any]) {
+        output.lock()
+        defer { output.unlock() }
+        state.lock()
+        let stopped = closed
+        state.unlock()
+        if stopped { return }
+        guard let bytes = try? JSONSerialization.data(withJSONObject: value), bytes.count < 65536
+        else { return }
+        var count = UInt32(bytes.count).littleEndian
+        do {
+            try withUnsafeBytes(of: &count) {
+                try FileHandle.standardOutput.write(contentsOf: Data($0))
+            }
+            try FileHandle.standardOutput.write(contentsOf: bytes)
+        } catch { shutdown() }
+    }
+    func shutdown() {
+        state.lock()
+        closed = true
+        let process = child
+        if let process = process, process.isRunning { kill(process.processIdentifier, SIGKILL) }
+        state.unlock()
+        process?.waitUntilExit()
+    }
+    func handle(_ message: [String: Any]) {
+        guard let id = message["id"] as? String, !id.isEmpty, id.utf8.count <= 64 else { return }
+        let type = message["type"] as? String
+        if type == "cancel" {
+            state.lock()
+            if active == id {
+                cancelled = true
+                if let p = child, p.isRunning { kill(p.processIdentifier, SIGKILL) }
+            }
+            state.unlock()
+            return
+        }
+        if type == "status" {
+            do {
+                let model = try ready()
+                send([
+                    "id": id, "ok": true, "protocol": 1, "taskVersion": 1,
+                    "model": model["model"] ?? "Qwen3", "modelBytes": model["modelBytes"] ?? 0,
+                ])
+            } catch { send(["id": id, "ok": false, "error": error.localizedDescription]) }
+            return
+        }
+        guard type == "generate" else {
+            send(["id": id, "ok": false, "error": "Unknown local recall operation."])
+            return
+        }
+        state.lock()
+        guard active == nil && !closed else {
+            state.unlock()
+            send(["id": id, "ok": false, "error": "A local recall request is already running."])
+            return
+        }
+        active = id
+        cancelled = false
+        state.unlock()
+        DispatchQueue.global(qos: .utility).async { [self] in
+            let result: [String: Any]
+            do { result = try generate(message, id: id) } catch {
+                result = ["id": id, "ok": false, "error": error.localizedDescription]
+            }
+            state.lock()
+            active = nil
+            child = nil
+            state.unlock()
+            send(result)
+        }
+    }
+    func generate(_ message: [String: Any], id: String) throws -> [String: Any] {
+        _ = try ready()
+        guard message["taskVersion"] as? Int == 1,
+            let passage = message["passage"] as? String, passage.utf16.count <= 1200,
+            let candidates = message["candidates"] as? [[String: Any]],
+            (1...12).contains(candidates.count)
+        else { throw RecallFailure(message: "Invalid local recall source.") }
+        let source = passage as NSString
+        for c in candidates {
+            guard let start = c["start"] as? Int, let end = c["end"] as? Int,
+                start >= 0, end > start, end <= source.length,
+                let text = c["text"] as? String, !text.isEmpty, text.utf16.count <= 60,
+                source.substring(with: NSRange(location: start, length: end - start)) == text
+            else { throw RecallFailure(message: "Invalid local recall phrase.") }
+        }
+        // Cross-browser lock: never load two models simultaneously on this Mac.
+        let lockFile = root.appendingPathComponent("inference.lock").path
+        let fd = open(lockFile, O_RDWR | O_CREAT | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw RecallFailure(message: "Could not prepare local recall.") }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            throw RecallFailure(
+                message:
+                    "Local recall is running in another window or browser. Try again when it finishes."
+            )
+        }
+        defer { flock(fd, LOCK_UN) }
+        let task = try object("recall-task.json")
+        guard task["version"] as? Int == 1, let system = task["system"] as? String,
+            let instruction = task["instruction"] as? String
+        else {
+            throw RecallFailure(message: "Update local recall using Glint for Mac.")
+        }
+        let escaped: (String) -> String = { $0.replacingOccurrences(of: "<|", with: "< | ") }
+        let choices = candidates.enumerated().map {
+            "\($0.offset): \(escaped($0.element["text"] as! String))"
+        }.joined(separator: "\n")
+        let content = "\(instruction)\nSOURCE:\n\(escaped(passage))\nCANDIDATES:\n\(choices)"
+        let prompt =
+            "<|im_start|>system\n\(system)<|im_end|>\n<|im_start|>user\n\(content)<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+        let grammar =
+            "root ::= "
+            + (candidates.indices.map { "\"\($0)\"" } + ["\"NONE\""]).joined(separator: " | ")
+        let process = Process()
+        let input = Pipe()
+        let stdout = Pipe()
+        process.executableURL = root.appendingPathComponent("assets/llama-b11429/llama-completion")
+        process.arguments = [
+            "-m", root.appendingPathComponent("assets/model.gguf").path,
+            "--offline", "--device", "none", "-ngl", "0", "-t", "2", "-tb", "2",
+            "--poll", "0", "--poll-batch", "0", "--prio", "-1", "-c", "1024", "-b", "256", "-ub",
+            "128",
+            "--no-repack", "--no-conversation", "--no-display-prompt", "--no-escape", "--no-warmup",
+            // This completion executable prints its answer through the logger;
+            // --log-disable suppresses stdout too. Discard stderr separately.
+            "--no-context-shift", "--simple-io", "-n", "8", "--temp", "0", "--seed", "42",
+            "--grammar", grammar, "-f", "/dev/stdin",
+        ]
+        // Engine configuration cannot be supplied by source text or browser messages.
+        process.environment = [
+            "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8", "TMPDIR": NSTemporaryDirectory(),
+        ]
+        process.standardInput = input
+        process.standardOutput = stdout
+        process.standardError = FileHandle.nullDevice
+        state.lock()
+        if closed || cancelled {
+            state.unlock()
+            throw RecallFailure(message: "Local recall cancelled.")
+        }
+        do {
+            try process.run()
+            child = process
+            state.unlock()
+        } catch {
+            state.unlock()
+            throw RecallFailure(
+                message: "Could not start the local model. Run Set up English recall again.")
+        }
+        var timedOut = false
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        timer.schedule(deadline: .now() + 30)
+        timer.setEventHandler { [self] in
+            state.lock()
+            timedOut = true
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            state.unlock()
+        }
+        timer.resume()
+        defer {
+            timer.cancel()
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            process.waitUntilExit()
+        }
+        do {
+            try input.fileHandleForWriting.write(contentsOf: Data(prompt.utf8))
+            try input.fileHandleForWriting.close()
+        } catch { throw RecallFailure(message: "Could not pass the source to the local model.") }
+        // At most eight generated tokens. Still cap output from a damaged engine.
+        var bytes = Data()
+        while let chunk = try stdout.fileHandleForReading.read(upToCount: 1024), !chunk.isEmpty {
+            bytes.append(chunk)
+            if bytes.count > 4096 {
+                throw RecallFailure(message: "The local model returned an invalid response.")
+            }
+        }
+        process.waitUntilExit()
+        state.lock()
+        let stopped = cancelled
+        let expired = timedOut
+        state.unlock()
+        if stopped { throw RecallFailure(message: "Local recall cancelled.") }
+        if expired {
+            throw RecallFailure(message: "Local recall took too long. Try a shorter passage.")
+        }
+        guard process.terminationStatus == 0 else {
+            throw RecallFailure(
+                message:
+                    "The local model could not complete this draft. Try a shorter passage or run setup again."
+            )
+        }
+        let text =
+            String(data: bytes, encoding: .utf8)?.replacingOccurrences(
+                of: "[end of text]", with: ""
+            ).trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if text == "NONE" {
+            return ["id": id, "ok": true, "choice": "NONE", "protocol": 1, "taskVersion": 1]
+        }
+        guard let choice = Int(text), candidates.indices.contains(choice), String(choice) == text
+        else {
+            throw RecallFailure(
+                message: "The local model could not choose a valid source phrase. Try again.")
+        }
+        return ["id": id, "ok": true, "choice": choice, "protocol": 1, "taskVersion": 1]
+    }
+}
+func readExact(_ count: Int) throws -> Data? {
+    var bytes = Data()
+    while bytes.count < count {
+        guard let part = try FileHandle.standardInput.read(upToCount: count - bytes.count),
+            !part.isEmpty
+        else {
+            if bytes.isEmpty { return nil }
+            throw RecallFailure(message: "Incomplete native frame.")
+        }
+        bytes.append(part)
+    }
+    return bytes
+}
+@main struct RecallMain {
+    static func main() {
+        umask(0o077)
+        signal(SIGPIPE, SIG_IGN)
+        let host = RecallHost()
+        do {
+            while let header = try readExact(4) {
+                let size = header.enumerated().reduce(UInt32(0)) {
+                    $0 | UInt32($1.element) << UInt32($1.offset * 8)
+                }
+                guard size > 0, size <= 16384, let bytes = try readExact(Int(size)),
+                    let message = try JSONSerialization.jsonObject(with: bytes) as? [String: Any]
+                else { break }
+                host.handle(message)
+            }
+        } catch { /* A closed/malformed browser channel terminates work. */  }
+        host.shutdown()
+    }
+}

@@ -179,7 +179,9 @@ export function makeCard(
       className: "muted saved-colour-status",
       attrs: { role: "status" },
     });
-    const savedManager = element("details", { className: "saved-colour-manager" });
+    const savedManager = element("details", {
+      className: "saved-colour-manager",
+    });
     savedManager.append(element("summary", { text: "Manage saved colours" }));
     const savedRows = element("div", { className: "saved-colour-list" });
     savedManager.append(savedRows);
@@ -198,18 +200,21 @@ export function makeCard(
               attrs: { value: color, "data-saved": "" },
             }),
           );
-        select.value = !customColourSelected && [...select.options].some(
-          (option) => option.value === value,
-        )
-          ? value
-          : "custom";
+        select.value =
+          !customColourSelected &&
+          [...select.options].some((option) => option.value === value)
+            ? value
+            : "custom";
         if (picker) picker.hidden = select.value !== "custom";
         savedRows.replaceChildren(
           ...colors.map((color) =>
             element("button", {
               text: `Delete ${color}`,
               className: "saved-colour-delete",
-              attrs: { "aria-label": `Delete saved colour ${color}`, style: `--saved-colour: ${color}` },
+              attrs: {
+                "aria-label": `Delete saved colour ${color}`,
+                style: `--saved-colour: ${color}`,
+              },
               on: {
                 click: async (event) => {
                   const button = event.currentTarget;
@@ -430,6 +435,7 @@ export function makeCard(
   article.append(quote, sourceStatus, recoveryStatus, context, editor);
   if (organisationSaved) article.append(archive);
   function update(next) {
+    reviewEditor?.update(next);
     if (annotation.color !== next.color) customColourSelected = false;
     annotation = next;
     origin.textContent = `${website(next.url)} · ${next.title || next.url || "Saved page"}`;
@@ -469,11 +475,11 @@ export function makeCard(
         : "Edit highlight";
     dot.title = colorName(next.color);
     if (select && document.activeElement !== select)
-      select.value = !customColourSelected && [...select.options].some(
-        (option) => option.value === next.color,
-      )
-        ? next.color
-        : "custom";
+      select.value =
+        !customColourSelected &&
+        [...select.options].some((option) => option.value === next.color)
+          ? next.color
+          : "custom";
     if (picker && document.activeElement !== picker) {
       picker.value = colorValue(next.color);
       picker.hidden = select.value !== "custom";
@@ -487,7 +493,16 @@ export function makeCard(
       editor.open = true;
       editor.dispatchEvent(new Event("toggle"));
     });
-  return { node: article, update };
+  editor.addEventListener("toggle", () => {
+    if (!editor.open) reviewEditor?.cancelGeneration();
+  });
+  return {
+    node: article,
+    update,
+    dispose() {
+      reviewEditor?.dispose();
+    },
+  };
 }
 
 export function makeList(handlers) {
@@ -508,7 +523,11 @@ export function makeList(handlers) {
     const visible = handlers.externalPaging ? rows : rows.slice(0, limit);
     const cardKey = (a) => JSON.stringify([a.conversation, a.id]);
     const ids = new Set(visible.map(cardKey));
-    for (const id of cards.keys()) if (!ids.has(id)) cards.delete(id);
+    for (const id of cards.keys())
+      if (!ids.has(id)) {
+        cards.get(id).dispose();
+        cards.delete(id);
+      }
     const children = visible.map((annotation) => {
       if (!cards.has(cardKey(annotation)))
         cards.set(cardKey(annotation), makeCard(annotation, handlers));
@@ -525,6 +544,11 @@ export function makeList(handlers) {
   }
   return {
     node,
+    dispose() {
+      for (const card of cards.values()) card.dispose();
+      cards.clear();
+      rows = [];
+    },
     update(next) {
       rows = [...next].sort((a, b) => b.createdAt - a.createdAt);
       render();

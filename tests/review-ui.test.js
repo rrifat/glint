@@ -3,6 +3,10 @@ import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { JSDOM } from "jsdom";
 import { webcrypto } from "node:crypto";
+import {
+  LEGACY_RECALL_MODEL,
+  recallSourceRevision,
+} from "../src/recall-proposals.js";
 const code = (
   await build({
     stdin: {
@@ -41,6 +45,11 @@ test("review asks before reveal, saves one action, and practice skip leaves the 
         answer: "My answer",
       },
     };
+  row.review.generated = {
+    model: LEGACY_RECALL_MODEL,
+    sourceRevision: await recallSourceRevision(row, LEGACY_RECALL_MODEL),
+    at: 1,
+  };
   const data = {
     "highlight-library-v1": [{ conversation, updatedAt: 1 }],
     [`annotations:${conversation}`]: [row],
@@ -94,6 +103,7 @@ test("review asks before reveal, saves one action, and practice skip leaves the 
     button("Reveal passage and answer").click();
     await settle();
     assert.equal(button("Remembered").closest("[hidden]"), null);
+    assert.doesNotMatch(review.node.textContent, /The source has changed/);
     button("Remembered").click();
     await settle();
     assert.equal(saves, 1);

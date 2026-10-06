@@ -297,6 +297,21 @@ test("background organisation mutations enforce sender boundaries and atomically
     dom.window.eval(code);
     await assert.rejects(
       listener(
+        { type: "recall-source", conversation, id: "h" },
+        { url: "https://example.com/" },
+      ),
+      /Generate local recall from Glint/,
+    );
+    assert.deepEqual(store.data[key], [highlight]);
+    const refused = await listener(
+      { type: "recall-source", conversation, id: "h" },
+      sender,
+    );
+    assert.equal(refused.ok, false);
+    assert.match(refused.error, /too short/);
+    assert.deepEqual(store.data[key], [highlight]);
+    await assert.rejects(
+      listener(
         { type: "organisation", action: "create", name: "Research" },
         { url: "https://example.com/" },
       ),

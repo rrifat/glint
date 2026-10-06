@@ -1,6 +1,10 @@
 import { browser } from "./browser.js";
 
-export const backgroundFeatures = { saveHighlight: 1, review: 1 };
+export const backgroundFeatures = {
+  saveHighlight: 1,
+  review: 1,
+  localRecall: 1,
+};
 export const reloadInstruction =
   "Glint’s background needs an update. Reload the extension in your browser’s Extensions page, then reopen Glint. Your unsaved changes are kept on this device.";
 

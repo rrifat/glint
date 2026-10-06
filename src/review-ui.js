@@ -1,4 +1,11 @@
 import { readDraft, writeDraft } from "./editor-drafts.js";
+import { makeRecallControls } from "./recall-ui.js";
+import {
+  RECALL_MODEL,
+  LEGACY_RECALL_MODEL,
+  recallContext,
+  recallSourceRevision,
+} from "./recall-proposals.js";
 import { browser } from "./browser.js";
 import { requireBackgroundFeature } from "./background-features.js";
 import { element } from "./sidebar-ui.js";
@@ -48,6 +55,7 @@ export function makeReviewEditor(row, dirty) {
       !!row.review?.enabled,
       row.review?.question || "",
       row.review?.answer || "",
+      row.review?.generated || null,
     ]);
   let baseline = original(),
     generated = row.review?.generated;
@@ -83,8 +91,13 @@ export function makeReviewEditor(row, dirty) {
       draftStatus.textContent = e.message;
     });
   const current = () =>
-    JSON.stringify([enabled.checked, question.value, answer.value]);
-  return {
+    JSON.stringify([
+      enabled.checked,
+      question.value,
+      answer.value,
+      generated || null,
+    ]);
+  const editor = {
     node,
     question,
     answer,
@@ -119,6 +132,7 @@ export function makeReviewEditor(row, dirty) {
       });
     },
     saved(value) {
+      recall.clear();
       row = { ...row, review: value };
       baseline = original();
       if (current() !== baseline) return;
@@ -127,6 +141,7 @@ export function makeReviewEditor(row, dirty) {
       });
     },
     reset() {
+      recall.clear();
       enabled.checked = !!row.review?.enabled;
       question.value = row.review?.question || "";
       answer.value = row.review?.answer || "";
@@ -137,6 +152,48 @@ export function makeReviewEditor(row, dirty) {
       });
     },
   };
+  const recall = makeRecallControls({
+    row: () => row,
+    fields: () => JSON.stringify([question.value, answer.value]),
+    accept: (draft) => editor.acceptDraft(draft),
+  });
+  node.append(recall.node);
+  editor.cancelGeneration = () => recall.clear();
+  editor.update = (next) => {
+    const reviewChanged =
+      JSON.stringify(row.review) !== JSON.stringify(next.review);
+    const sourceChanged =
+      JSON.stringify([
+        row.anchor.exact,
+        row.url,
+        row.scope,
+        row.source,
+        recallContext(row.anchor.exact, row.context),
+      ]) !==
+      JSON.stringify([
+        next.anchor.exact,
+        next.url,
+        next.scope,
+        next.source,
+        recallContext(next.anchor.exact, next.context),
+      ]);
+    const clean = current() === baseline;
+    if (reviewChanged || sourceChanged) recall.clear();
+    row = next;
+    if (
+      reviewChanged &&
+      clean &&
+      ![question, answer, enabled].includes(document.activeElement)
+    ) {
+      enabled.checked = !!row.review?.enabled;
+      question.value = row.review?.question || "";
+      answer.value = row.review?.answer || "";
+      generated = row.review?.generated;
+    }
+    baseline = original();
+  };
+  editor.dispose = () => recall.dispose();
+  return editor;
 }
 export function makeReview({ showError, jump }) {
   const node = element("section", { className: "review-view" });
@@ -280,6 +337,12 @@ export function makeReview({ showError, jump }) {
       }
       current = row;
       revision = await sourceRevision(row);
+      const generatedModel = row.review.generated?.model;
+      const generatedRevision = [RECALL_MODEL, LEGACY_RECALL_MODEL].includes(
+        generatedModel,
+      )
+        ? await recallSourceRevision(row, generatedModel)
+        : revision;
       if (token !== generation) return;
       status.textContent = `${queue.length} left in this ${practising ? "practice" : "review"} session.`;
       const schedule = reviewSchedule(row, eventsSnapshot);
@@ -299,7 +362,7 @@ export function makeReview({ showError, jump }) {
       const result = element("div");
       result.hidden = true;
       result.append(element("p", { text: row.anchor.exact }));
-      if (row.review.answer)
+      if (row.review.answer && row.review.answer !== row.anchor.exact)
         result.append(
           element("strong", {
             text: row.review.generated
@@ -310,7 +373,7 @@ export function makeReview({ showError, jump }) {
         );
       if (
         row.review.generated &&
-        row.review.generated.sourceRevision !== revision
+        row.review.generated.sourceRevision !== generatedRevision
       )
         result.append(
           element("p", {

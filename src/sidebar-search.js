@@ -73,6 +73,7 @@ export function makeSearch({
     loadedRows = [];
     selectShown.disabled = true;
     if (!preserve) {
+      for (const entry of cards.values()) entry.card.dispose();
       cards.clear();
       list.replaceChildren();
     }
@@ -109,7 +110,11 @@ export function makeSearch({
       entry.match.hidden = !row.closeMatch;
       return entry.item;
     });
-    for (const key of cards.keys()) if (!keys.has(key)) cards.delete(key);
+    for (const key of cards.keys())
+      if (!keys.has(key)) {
+        cards.get(key).card.dispose();
+        cards.delete(key);
+      }
     reconcile(list, children);
     selection?.refresh();
   }

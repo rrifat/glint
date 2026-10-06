@@ -5,12 +5,13 @@ final class SetupDelegate: NSObject, NSApplicationDelegate {
     var window: NSWindow!
     var status: NSTextField!
     var button: NSButton!
+    var recallButton: NSButton!
     var working = false
     let installer = GlintInstaller(resources: Bundle.main.resourceURL!)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 640, height: 620),
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 760),
             styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
         window.title = "Glint for Mac"
         window.center()
@@ -33,7 +34,20 @@ final class SetupDelegate: NSObject, NSApplicationDelegate {
         status = label("After setup, return to Glint → Sync on this Mac in your browser.")
         status.setAccessibilityIdentifier("setup-status")
         button.setAccessibilityIdentifier("setup-button")
-        let stack = NSStackView(views: [heading, intro, supported, detail, button, status])
+        recallButton = NSButton(
+            title: "Set up English recall (about 651 MB)", target: self,
+            action: #selector(setupRecall))
+        recallButton.bezelStyle = .rounded
+        recallButton.setAccessibilityIdentifier("recall-setup-button")
+        let recallHeading = NSTextField(labelWithString: "Optional local recall")
+        recallHeading.font = .systemFont(ofSize: 18, weight: .semibold)
+        let recallDetail = label(
+            "Download a local model and runtime for English fill-in-the-blank drafts. Requires macOS 13.3 or later. Generation runs only when requested inside Glint, then exits. Setup does not enable it or change saved highlights."
+        )
+        let stack = NSStackView(views: [
+            heading, intro, supported, detail, button, recallHeading, recallDetail, recallButton,
+            status,
+        ])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 20
@@ -48,7 +62,7 @@ final class SetupDelegate: NSObject, NSApplicationDelegate {
             stack.bottomAnchor.constraint(
                 lessThanOrEqualTo: window.contentView!.bottomAnchor, constant: -24),
         ])
-        for field in [intro, supported, detail, status!] {
+        for field in [intro, supported, detail, recallDetail, status!] {
             field.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
         if let release = try? installer.read("release.json", as: SetupRelease.self),
@@ -83,18 +97,46 @@ final class SetupDelegate: NSObject, NSApplicationDelegate {
         guard !working else { return }
         working = true
         button.isEnabled = false
+        recallButton.isEnabled = false
         status.stringValue = "Setting up browsers…"
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             let result = Result { try installer.install() }
             DispatchQueue.main.async { [self] in
                 working = false
                 button.isEnabled = true
+                recallButton.isEnabled = true
                 button.title = "Repair browser connections"
                 switch result {
                 case .success(let message): status.stringValue = message
                 case .failure(let error):
                     status.stringValue =
                         "Setup could not finish: \(error.localizedDescription)\nYou can run setup again after fixing this issue."
+                }
+                NSAccessibility.post(element: status!, notification: .valueChanged)
+            }
+        }
+    }
+    @objc func setupRecall() {
+        guard !working else { return }
+        working = true
+        button.isEnabled = false
+        recallButton.isEnabled = false
+        status.stringValue = "Preparing local recall…"
+        DispatchQueue.global(qos: .utility).async { [self] in
+            let result = Result {
+                try installer.installRecall(progress: { text in
+                    DispatchQueue.main.async { [self] in status.stringValue = text }
+                })
+            }
+            DispatchQueue.main.async { [self] in
+                working = false
+                button.isEnabled = true
+                recallButton.isEnabled = true
+                switch result {
+                case .success(let message): status.stringValue = message
+                case .failure(let error):
+                    status.stringValue =
+                        "Recall setup could not finish: \(error.localizedDescription)\nYour highlights and sync configuration are unchanged."
                 }
                 NSAccessibility.post(element: status!, notification: .valueChanged)
             }
@@ -107,7 +149,7 @@ struct GlintSetupMain {
     static func main() {
         umask(0o077)
         let args = Array(CommandLine.arguments.dropFirst())
-        if args.contains("--install") {
+        if args.contains("--install") || args.contains("--install-recall") {
             // Developer/test CLI shares the same installer as the app; never reached through a URL.
             do {
                 let value: (String) -> String? = { key in
@@ -117,8 +159,9 @@ struct GlintSetupMain {
                 }
                 guard
                     args.allSatisfy({
-                        $0 == "--install" || $0 == "--dry-run" || $0.hasPrefix("--support-root=")
-                            || $0.hasPrefix("--chromium-id=")
+                        $0 == "--install" || $0 == "--install-recall" || $0 == "--dry-run"
+                            || $0.hasPrefix("--support-root=")
+                            || $0.hasPrefix("--chromium-id=") || $0.hasPrefix("--assets-root=")
                     })
                 else {
                     throw SetupError(message: "Unknown setup option.")
@@ -129,7 +172,18 @@ struct GlintSetupMain {
                 let installer = GlintInstaller(
                     resources: Bundle.main.resourceURL!, support: support,
                     extraChromiumId: value("--chromium-id"))
-                print(try installer.install(dryRun: args.contains("--dry-run")))
+                guard !(args.contains("--install") && args.contains("--install-recall")),
+                    args.contains("--install-recall") || value("--assets-root") == nil
+                else { throw SetupError(message: "Choose one setup operation.") }
+                if args.contains("--install-recall") {
+                    print(
+                        try installer.installRecall(
+                            assetsRoot: value("--assets-root").map {
+                                URL(fileURLWithPath: $0, isDirectory: true)
+                            }, dryRun: args.contains("--dry-run")))
+                } else {
+                    print(try installer.install(dryRun: args.contains("--dry-run")))
+                }
             } catch {
                 fputs("\(error.localizedDescription)\n", stderr)
                 exit(1)

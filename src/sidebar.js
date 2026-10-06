@@ -330,6 +330,7 @@ async function refresh() {
         : null,
     );
     if (state.conversation !== context?.conversation) {
+      currentList.dispose();
       currentList.node.remove();
       currentList = makeList({ ...handlers, current: true });
       current.append(currentList.node);
@@ -418,6 +419,7 @@ function conversationView(summary) {
     if (node.open) void view.load();
     else {
       ++version;
+      list?.dispose();
       list = null;
       body.replaceChildren();
     }
