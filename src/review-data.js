@@ -50,6 +50,7 @@ export function validateReviewEvent(event) {
     !event.conversation ||
     !bounded(event.highlightId, 4096) ||
     !event.highlightId ||
+    (event.cardId !== undefined && (!bounded(event.cardId, 4096) || !event.cardId)) ||
     !timestamp(event.at) ||
     !["remembered", "again", "reset"].includes(event.action)
   )
@@ -60,24 +61,35 @@ export function validateReviewEvent(event) {
     highlightId: event.highlightId,
     at: event.at,
     action: event.action,
+    ...(event.cardId !== undefined ? { cardId: event.cardId } : {}),
   };
 }
-export function reviewSchedule(row, events) {
+export function reviewMaterial(row, cardId) {
+  return cardId === undefined ? row.review : row.learningSheet?.entries.find((e) => e.card.id === cardId)?.card;
+}
+export function reviewCards(row) {
+  return [
+    ...(row.review?.enabled ? [{ row, review: row.review }] : []),
+    ...(row.learningSheet?.entries || []).filter((e) => e.card.enabled && e.card.question.trim()).map((entry) => ({ row, entry, cardId: entry.card.id, review: entry.card })),
+  ];
+}
+export function reviewSchedule(row, events, cardId) {
+  const review = reviewMaterial(row, cardId);
   let stage = 0,
-    due = row.review?.enabledAt ?? 0,
+    due = review?.enabledAt ?? 0,
     lastReviewed = 0;
   const intervals = [1, 3, 7, 14, 30];
   const unique = new Map(
     events
       .filter(
-        (e) => e.conversation === row.conversation && e.highlightId === row.id,
+        (e) => e.conversation === row.conversation && e.highlightId === row.id && e.cardId === cardId,
       )
       .map((e) => [e.id, e]),
   );
   for (const event of [...unique.values()].sort(
     (a, b) => a.at - b.at || a.id.localeCompare(b.id),
   )) {
-    if (event.at < (row.review?.enabledAt ?? 0)) continue;
+    if (event.at < (review?.enabledAt ?? 0)) continue;
     lastReviewed = event.at;
     if (event.action === "remembered") {
       due = Math.min(

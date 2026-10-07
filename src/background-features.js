@@ -3,6 +3,7 @@ import { browser } from "./browser.js";
 export const backgroundFeatures = {
   saveHighlight: 1,
   review: 1,
+  learningSheet: 1,
   localRecall: 1,
   expressionRecall: 1,
 };

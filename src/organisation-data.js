@@ -1,10 +1,11 @@
+import { validateLearningSheet } from "./learning-data.js";
 import { validateReview } from "./review-data.js";
-// Canonical R1 data only. No search indexes, model state or review scaffolding.
+// Canonical organisation fields only; local drafts and model settings are separate.
 export const COLLECTIONS_KEY = "glint-collections-v1";
 export const MEMBERSHIPS_KEY = "glint-memberships-v1";
 export const ORGANISATION_SCHEMA_KEY = "glint-organisation-schema";
 export const ORGANISATION_BACKUP_KEY = "glint-before-organisation-v1";
-export const organisationFields = ["context", "archived", "review"];
+export const organisationFields = ["context", "archived", "review", "learningSheet"];
 
 const plain = (value) =>
   value && typeof value === "object" && !Array.isArray(value);
@@ -56,6 +57,7 @@ export function validateContext(value) {
 
 export function validateOrganisationFields(row) {
   const result = {};
+  if (row.learningSheet !== undefined) result.learningSheet = validateLearningSheet(row.learningSheet);
   if (row.review !== undefined) result.review = validateReview(row.review);
   if (row.context !== undefined) result.context = validateContext(row.context);
   if (row.archived !== undefined) {

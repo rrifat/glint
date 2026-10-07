@@ -6,8 +6,8 @@ export const isExpressionModel = (model) =>
 const exercises = ["meaning", "expression", "usage"];
 // Only explicit English = Bengali pairs, including flattened DOM text.
 // Offsets identify occurrences; repeated expressions may have different meanings.
-export function expressionPairs(quote) {
-  if (typeof quote !== "string" || quote.length > 1200) return [];
+export function expressionPairs(quote, limit = 1200, expressionLimit = 120, meaningLimit = 400, strict = false) {
+  if (typeof quote !== "string" || quote.length > limit) return [];
   const markers = [...quote.matchAll(/=/g)],
     starts = [];
   for (const marker of markers) {
@@ -17,10 +17,13 @@ export function expressionPairs(quote) {
     );
     if (!match) continue;
     const expression = match[0].trim();
-    if (expression.length < 2 || expression.length > 120) continue;
+    if (expression.length < 2 || expression.length > expressionLimit) {
+      if (strict) throw new Error("An expression exceeds the study sheet limit. Split the source; no entries were dropped.");
+      continue;
+    }
     starts.push({
       expression,
-      start: marker.index - match[0].length,
+      start: marker.index - match[0].length + match[0].indexOf(expression),
       equals: marker.index,
     });
   }
@@ -28,7 +31,8 @@ export function expressionPairs(quote) {
     const meaning = quote
       .slice(item.equals + 1, starts[index + 1]?.start ?? quote.length)
       .trim();
-    return /\p{Script=Bengali}/u.test(meaning) && meaning.length <= 400
+    if (strict && /\p{Script=Bengali}/u.test(meaning) && meaning.length > meaningLimit) throw new Error("A meaning exceeds the study sheet limit. Split the source; no entries were dropped.");
+    return /\p{Script=Bengali}/u.test(meaning) && meaning.length <= meaningLimit
       ? [
           {
             id: `${item.start}:${item.equals}`,

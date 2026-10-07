@@ -51,6 +51,7 @@ func validate(_ row: [String: Any]) throws {
     }
     if let context = row["context"] { try validateContext(context) }
     if let review = row["review"] { try validateReview(review) }
+    if let sheet = row["learningSheet"] { try validateLearningSheet(sheet) }
     let scope = row["scope"] as? String ?? ""
     if scope == "document" {
         guard row["provider"] as? String == "chatgpt", row["messageId"] is NSNull,
@@ -118,11 +119,54 @@ func validateReview(_ value: Any) throws {
         else { try fail("Invalid generated review provenance") }
     }
 }
+func validateLearningSheet(_ value: Any) throws {
+    guard let sheet = value as? [String: Any], sheet["version"] as? Int == 1,
+        let entries = sheet["entries"] as? [[String: Any]], entries.count <= 32,
+        try json(sheet).utf8.count <= 64 * 1024 else { try fail("Invalid or oversized study sheet") }
+    func hash(_ value: Any?) -> Bool {
+        (value as? String)?.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil
+    }
+    func date(_ value: Any?) -> Bool {
+        guard let n = value as? Double else { return false }
+        return n.isFinite && n >= 0 && n <= 8_640_000_000_000_000 && n.rounded() == n
+    }
+    guard hash(sheet["sourceRevision"]), date(sheet["updatedAt"]) else { try fail("Invalid study sheet revision") }
+    var ids = Set<String>(), cards = Set<String>()
+    for entry in entries {
+        let identity = try string(entry, "id")
+        guard ids.insert(identity).inserted,
+            let expression = entry["expression"] as? String,
+            !expression.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            let source = entry["source"] as? [String: Any], hash(source["revision"]),
+            let start = source["start"] as? Int, let end = source["end"] as? Int,
+            let quote = source["quote"] as? String, quote.unicodeScalars.count <= 32000,
+            start >= 0, end - start == quote.utf16.count,
+            let provenance = entry["provenance"] as? [String: [String: Any]],
+            let card = entry["card"] as? [String: Any],
+            ["english", "bangla"].contains(card["cueLanguage"] as? String ?? ""),
+            card["answer"] as? String == expression
+        else { try fail("Invalid study entry") }
+        let cardID = try string(card, "id")
+        guard cards.insert(cardID).inserted else { try fail("Duplicate study card") }
+        try validateReview(card)
+        if card["enabled"] as? Bool == true && (card["question"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { try fail("Unfinished study card") }
+        for field in ["expression", "englishMeaning", "banglaMeaning", "example", "notes"] {
+            guard let text = entry[field] as? String, text.unicodeScalars.count <= (field == "expression" ? 200 : 2000),
+                let p = provenance[field], ["source", "manual", "model"].contains(p["kind"] as? String ?? ""),
+                date(p["at"]), hash(p["sourceRevision"])
+            else { try fail("Invalid study field") }
+            if p["kind"] as? String == "model" {
+                guard let model = p["model"] as? String, !model.isEmpty, model.unicodeScalars.count <= 200 else { try fail("Invalid study model provenance") }
+            }
+        }
+    }
+}
 func validateMetadata(_ row: [String: Any], entity: String) throws {
     _ = try string(row, "id")
     if entity == "review-event" {
         _ = try string(row, "conversation")
         _ = try string(row, "highlightId")
+        if row["cardId"] != nil { _ = try string(row, "cardId") }
         guard let at = row["at"] as? Double, at.isFinite, at >= 0, at <= 8_640_000_000_000_000,
             at.rounded() == at,
             ["remembered", "again", "reset"].contains(row["action"] as? String ?? ""),
@@ -176,7 +220,7 @@ final class Database {
                 "INSERT OR IGNORE INTO meta VALUES ('schema','1'),('seq','0'),('database',?)",
                 [UUID().uuidString])
             guard
-                ["1", "2", "3", "4", "5"].contains(
+                ["1", "2", "3", "4", "5", "6"].contains(
                     try scalar("SELECT value FROM meta WHERE key='schema'"))
             else {
                 try fail("Unsupported database version")
@@ -348,7 +392,7 @@ final class Database {
         } else if existing == nil {
             noteRev = rev
             colorRev = rev
-            for field in ["context", "archived", "review"] {
+            for field in ["context", "archived", "review", "learningSheet"] {
                 try run(
                     "INSERT OR REPLACE INTO annotation_fields VALUES(?,?,?,?)",
                     [key, field, String(rev), client])
@@ -356,7 +400,7 @@ final class Database {
         } else if kind == "seed" {
             let fields = [
                 "note", "color", "anchor", "scope", "messageId", "recovery", "source", "context",
-                "archived", "review",
+                "archived", "review", "learningSheet",
             ]
             if try fields.contains(where: {
                 try json(row[$0] ?? NSNull()) != json(incoming[$0] ?? NSNull())
@@ -366,7 +410,7 @@ final class Database {
         } else {
             guard let fields = op["fields"] as? [String], !fields.isEmpty,
                 fields.allSatisfy({
-                    ["note", "color", "context", "archived", "review"].contains($0)
+                    ["note", "color", "context", "archived", "review", "learningSheet"].contains($0)
                 })
             else { try fail("Invalid edit fields") }
             var conflict = false
@@ -452,6 +496,7 @@ final class Database {
         }
         let command = request["command"] as? String ?? "exchange"
         let sourceCapable = (request["annotationSchema"] as? Int ?? 2) >= 3
+        let learningCapable = (request["learningSchema"] as? Int ?? 0) >= 1
         let reviewCapable = (request["organisationSchema"] as? Int ?? 0) >= 2
         let organisationCapable = (request["organisationSchema"] as? Int ?? 0) >= 1
         let paletteCapable = (request["paletteSchema"] as? Int ?? 0) >= 1
@@ -462,11 +507,12 @@ final class Database {
                 try fail(
                     "Update Glint in this browser: shared highlights require annotation schema 3")
             }
-            if !reviewCapable && schema == "5" { try fail("Update Glint to sync review progress") }
-            if !organisationCapable && ["4", "5"].contains(schema) {
+            if !learningCapable && schema == "6" { try fail("Update Glint to sync study sheets and cards") }
+            if !reviewCapable && ["5", "6"].contains(schema) { try fail("Update Glint to sync review progress") }
+            if !organisationCapable && ["4", "5", "6"].contains(schema) {
                 try fail("Update Glint in this browser to sync context and collections")
             }
-            if !paletteCapable && ["3", "4", "5"].contains(schema) {
+            if !paletteCapable && ["3", "4", "5", "6"].contains(schema) {
                 try fail("Update Glint in this browser to sync saved custom colours")
             }
             let after = request["after"] as? Int ?? 0
@@ -474,7 +520,7 @@ final class Database {
                 "SELECT * FROM conflicts WHERE seq>? ORDER BY seq LIMIT 5", [String(after)])
             let result: [String: Any] = [
                 "ok": true, "protocol": 1, "annotationSchema": 3,
-                "paletteSchema": 1, "organisationSchema": 2, "database": identity,
+                "paletteSchema": 1, "organisationSchema": 2, "learningSchema": 1, "database": identity,
                 "conflicts": try rows.map { r in
                     [
                         "seq": Int(r["seq"]!)!, "id": r["id"]!, "reason": r["reason"]!,
@@ -490,6 +536,10 @@ final class Database {
             let cursor = request["cursor"] as? Int, cursor >= 0
         else { try fail("Invalid exchange") }
         let client = try string(request, "client")
+        let hasLearning = ops.contains { op in
+            guard let row = op["row"] as? [String: Any] else { return false }
+            return row["learningSheet"] != nil || (op["entity"] as? String == "review-event" && row["cardId"] != nil)
+        }
         let hasReview = ops.contains { op in
             op["entity"] as? String == "review-event"
                 || (op["row"] as? [String: Any])?["review"] != nil
@@ -497,13 +547,14 @@ final class Database {
         let hasOrganisation = ops.contains { op in
             if (op["kind"] as? String ?? "").hasPrefix("organisation-") { return true }
             guard let row = op["row"] as? [String: Any] else { return false }
-            return row["context"] != nil || row["archived"] != nil || row["review"] != nil
+            return row["context"] != nil || row["archived"] != nil || row["review"] != nil || row["learningSheet"] != nil
         }
         let beforeSchema = try scalar("SELECT value FROM meta WHERE key='schema'")
-        if reviewCapable && hasReview && beforeSchema != "5" {
+        if learningCapable && hasLearning && beforeSchema != "6" { try backupOrganisation("before-learning") }
+        if reviewCapable && hasReview && !["5", "6"].contains(beforeSchema) {
             try backupOrganisation("before-review")
         }
-        if organisationCapable && hasOrganisation && !["4", "5"].contains(beforeSchema) {
+        if organisationCapable && hasOrganisation && !["4", "5", "6"].contains(beforeSchema) {
             try backupOrganisation()
         }
         try run("BEGIN IMMEDIATE")
@@ -521,13 +572,14 @@ final class Database {
                 ["palette-seed", "palette-add", "palette-delete"].contains(
                     $0["kind"] as? String ?? "")
             }
-            if !reviewCapable && (hasReview || schema == "5") {
+            if !learningCapable && (hasLearning || schema == "6") { try fail("Update Glint to sync study sheets and cards") }
+            if !reviewCapable && (hasReview || ["5", "6"].contains(schema)) {
                 try fail("Update Glint to sync review progress")
             }
-            if !organisationCapable && (hasOrganisation || ["4", "5"].contains(schema)) {
+            if !organisationCapable && (hasOrganisation || ["4", "5", "6"].contains(schema)) {
                 try fail("Update Glint in this browser to sync context and collections")
             }
-            if !paletteCapable && (hasPalette || ["3", "4", "5"].contains(schema)) {
+            if !paletteCapable && (hasPalette || ["3", "4", "5", "6"].contains(schema)) {
                 try fail("Update Glint in this browser to sync saved custom colours")
             }
             guard cursor <= Int(try scalar("SELECT value FROM meta WHERE key='seq'"))! else {
@@ -536,14 +588,9 @@ final class Database {
             for op in ops { try apply(op, client: client) }
             // The tables remain compatible, but an old helper must refuse this
             // database rather than serve source-bound records to an old client.
-            if hasReview {
-                try run("UPDATE meta SET value='5' WHERE key='schema'")
-            } else if hasOrganisation && schema != "5" {
-                try run("UPDATE meta SET value='4' WHERE key='schema'")
-            } else if hasPalette && !["4", "5"].contains(schema) {
-                try run("UPDATE meta SET value='3' WHERE key='schema'")
-            } else if hasSources && schema == "1" {
-                try run("UPDATE meta SET value='2' WHERE key='schema'")
+            let required = hasLearning ? 6 : hasReview ? 5 : hasOrganisation ? 4 : hasPalette ? 3 : hasSources ? 2 : 1
+            if required > (Int(schema) ?? 1) {
+                try run("UPDATE meta SET value=? WHERE key='schema'", [String(required)])
             }
             let changes = try query(
                 "SELECT kind,row,rev,deleted FROM (SELECT 'annotation' AS kind,row,rev,deleted FROM records WHERE rev>? UNION ALL SELECT 'palette' AS kind,color AS row,rev,deleted FROM palette_colors WHERE rev>? UNION ALL SELECT entity AS kind,row,rev,0 AS deleted FROM organisation WHERE rev>?) ORDER BY rev LIMIT 5",
@@ -556,7 +603,7 @@ final class Database {
             let count = Int(try scalar("SELECT COUNT(*) FROM conflicts"))!
             let result: [String: Any] = [
                 "ok": true, "protocol": 1, "annotationSchema": 3,
-                "paletteSchema": 1, "organisationSchema": 2, "database": identity,
+                "paletteSchema": 1, "organisationSchema": 2, "learningSchema": 1, "database": identity,
                 "ack": ops.map { $0["op"]! }, "cursor": last, "more": more, "conflictCount": count,
                 "changes": try changes.filter { $0["kind"] == "annotation" }.map {
                     [

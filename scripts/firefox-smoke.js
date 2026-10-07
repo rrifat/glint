@@ -713,6 +713,48 @@ try {
       `PASS: installed Firefox real native model, source-exact preview, Accept/Save, preserved notes/anchors and review opt-in, disable (${durationMs} ms). Permission pregranted only in fixture.`,
     );
   }
+  if (process.argv.includes("--study-sheets")) {
+    const bankText = "What remains to be done?= আর কী কী করা বাকি?get a feature working=feature-টাকে কার্যকরভাবে চালু করাa lightweight model= কম resource ব্যবহার করা ছোট model";
+    const bank = { id: "study-sheet-smoke", conversation: "chatgpt:conversation:firefox-files", provider: "chatgpt", scope: "conversation", messageId: null, url: fileURL, title: "Study sheet fixture", note: "Preserved note", color: "green", createdAt: Date.now(), anchor: { exact: bankText, prefix: "", suffix: "", start: 0, end: bankText.length } };
+    assert.equal((await zen.send({type:"save",conversation:bank.conversation,annotation:bank})).ok,true);
+    const target = await zen.evaluate(`(async()=> (await browser.tabs.query({})).find(t=>t.url===${JSON.stringify(fileURL)}).id)()`);
+    const uuid = await zen.evaluate("new URL(location.href).host");
+    await zen.command("WebDriver:Navigate", { url: `moz-extension://${uuid}/sidebar.html?tab=${target}&edit=${bank.id}` });
+    await until(()=>zen.evaluate("!!document.querySelector('.learning-editor')"));
+    assert.equal(await zen.evaluate("document.querySelector('.learning-editor').open"), false);
+    assert.equal(await zen.evaluate("document.querySelector('.review-editor').contains(document.querySelector('.learning-editor'))"), false);
+    await zen.evaluate("document.querySelector('.learning-editor').open=true");
+    const studyClick = text => zen.evaluate(`[...document.querySelectorAll('.learning-editor button')].find(button=>button.textContent===${JSON.stringify(text)}).click()`);
+    await studyClick("Build study sheet");
+    await until(()=>zen.evaluate("document.querySelectorAll('.learning-entry').length===3"));
+    await zen.evaluate(`(()=>{const input=document.querySelector('[aria-label="Usage notes 2"]');input.value='Keep Firefox note';input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+    await studyClick("Enable selected cards for review"); await studyClick("Save study sheet");
+    const bankKey = `annotations:${bank.conversation}`;
+    const savedBank = async()=> zen.evaluate(`(async()=> (await browser.storage.local.get(${JSON.stringify(bankKey)}))[${JSON.stringify(bankKey)}].find(row=>row.id===${JSON.stringify(bank.id)}))()`);
+    await until(async()=> (await savedBank()).learningSheet?.entries.length===3);
+    const sheet = (await savedBank()).learningSheet;
+    assert.equal(sheet.entries.every(entry=>entry.card.enabled),true);
+    await studyClick("Rebuild study sheet");
+    await until(()=>zen.evaluate("!![...document.querySelectorAll('button')].find(button=>button.textContent==='Apply approved changes')"));
+    await studyClick("Apply approved changes"); await studyClick("Save study sheet");
+    await until(async()=> (await savedBank()).learningSheet.updatedAt>sheet.updatedAt);
+    assert.equal((await savedBank()).learningSheet.entries[1].notes,"Keep Firefox note");
+    assert.deepEqual((await savedBank()).learningSheet.entries.map(entry=>entry.card.id),sheet.entries.map(entry=>entry.card.id));
+    assert.equal((await savedBank()).note,"Preserved note");
+    assert.match(await zen.evaluate("document.querySelector('.learning-summary-state').textContent"), /3 expressions/);
+    await zen.evaluate("[...document.querySelectorAll('button')].find(button=>button.textContent==='Review').click()");
+    await until(()=>zen.evaluate("![...document.querySelectorAll('button')].find(button=>button.textContent==='Review up to 5 due highlights').disabled"));
+    await zen.evaluate("[...document.querySelectorAll('button')].find(button=>button.textContent==='Review up to 5 due highlights').click()");
+    await until(()=>zen.evaluate("!!document.querySelector('.recall-question')"));
+    assert.match(await zen.evaluate("document.querySelector('.recall-question').textContent"),/আর কী কী/);
+    await zen.evaluate("[...document.querySelectorAll('button')].find(button=>button.textContent==='Reveal passage and answer').click()");
+    await until(()=>zen.evaluate("document.querySelector('.review-session button').hidden"));
+    await zen.evaluate("[...document.querySelectorAll('button')].find(button=>button.textContent==='Remembered').click()");
+    await until(()=>zen.evaluate("document.querySelector('.recall-question').textContent.includes('feature-টাকে')"));
+    await zen.command("WebDriver:Navigate", { url: `moz-extension://${uuid}/transfer.html` });
+    assert.equal((await zen.send({type:'export'})).backup.version,6);
+    console.log("PASS: installed Firefox combined sheet, three cards, source/notes/IDs preserved on rebuild, independent review and format 6 export.");
+  }
   console.log("Isolated profile:", work);
 } catch (error) {
   if (zen)

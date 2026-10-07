@@ -626,6 +626,7 @@ textarea {
     width: 100%;
 }
 .collection-picker {
+    margin-top: 16px;
     margin: 10px 0;
     padding: 10px 0;
     border-bottom: 1px solid #80808040;
@@ -1164,3 +1165,59 @@ button.delete-highlight:hover {
 .recall-advanced[open]>.review-field{margin-top:10px}
 .recall-advanced button{margin-top:10px}
 .recall-expression-source p{white-space:pre-wrap;overflow-wrap:anywhere}
+
+/* Combined learning sheets share the existing palette and disclosure icons. */
+.learning-editor {
+    margin-top: 18px;
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+    min-width: 0;
+}
+.learning-editor > .learning-summary {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    padding-right: 28px;
+    font-weight: 650;
+}
+.learning-editor > .learning-summary::after {
+    position: absolute;
+    right: 0;
+    top: 50%;
+    margin: -7px 0 0;
+}
+.learning-summary-state {
+    font-size: 11px;
+    font-weight: 400;
+    overflow-wrap: anywhere;
+}
+.learning-editor[open] > .learning-summary { margin-bottom: 12px; }
+.learning-editor > button { margin: 4px 4px 4px 0; }
+.learning-entries, .learning-proposals { display: grid; gap: 12px; margin: 12px 0; }
+.learning-entry, .learning-proposal {
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--bg);
+    min-width: 0;
+}
+.learning-entry-heading { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.learning-entry textarea, .learning-entry select, .learning-ai textarea, .learning-ai select {
+    width: 100%; min-width: 0; max-width: 100%;
+}
+.learning-entry .review-field { margin: 10px 0; }
+.learning-card-settings { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 12px; }
+.learning-card-settings > * { margin-top: 8px; }
+.learning-answer, .learning-source p, .learning-proposal span { overflow-wrap: anywhere; white-space: pre-wrap; }
+.learning-entry > button { margin: 6px 4px 0 0; }
+.learning-proposal label { display: flex; align-items: flex-start; gap: 8px; margin-top: 10px; }
+.learning-proposal input { flex: none; }
+.learning-source, .learning-ai { margin-top: 12px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
+.learning-ai > *:not(summary) { margin-top: 10px; }
+.learning-sheet-text { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+.learning-entry > summary { font-weight: 650; overflow-wrap: anywhere; }
+.learning-entry[open] > summary { margin-bottom: 12px; }

@@ -92,10 +92,9 @@ export function makeCard(
       collectionPicker = makeCollectionPicker(annotation, () => {
         if (noteStatus) noteStatus.textContent = "Unsaved";
       });
-      editor.append(collectionPicker.node);
-      reviewEditor = makeReviewEditor(annotation, () => {
-        if (noteStatus) noteStatus.textContent = "Unsaved";
-      });
+      reviewEditor = makeReviewEditor(annotation, (unsaved) => {
+        if (noteStatus) noteStatus.textContent = unsaved === false && !drafts.has(draftKey) && !collectionPicker?.dirty() && !reviewEditor?.changed() ? "Saved" : "Unsaved";
+      }, { jump });
     }
     if (current && legacySource(annotation) && sourceLink) {
       const choices = element("div", { className: "source-choice" });
@@ -271,11 +270,11 @@ export function makeCard(
         on: { click: () => void change(annotation, {}, "delete") },
       }),
     );
-    const noteLabel = element("label", { className: "note", text: "Note" });
+    const noteLabel = element("label", { className: "note", text: "Your note or takeaway" });
     note = element("textarea", {
       attrs: {
         "aria-label": "Highlight note",
-        placeholder: "Why did you save this?",
+        placeholder: "Why did you save this? Add an idea, takeaway or something to try.",
         rows: "2",
       },
     });
@@ -326,7 +325,9 @@ export function makeCard(
             void writeDraft(annotation, "note", undefined).catch((error) => {
               noteStatus.textContent = `Saved, but the temporary draft could not be cleared: ${error.message}`;
             });
-            noteStatus.textContent = "Saved";
+            noteStatus.textContent = reviewEditor?.changed()
+              ? "Note, topics and review saved · Unsaved expression sheet"
+              : "Saved";
           } else if (!ok) noteStatus.textContent = "Not saved — try again";
           saveNote.disabled = false;
         },
@@ -345,9 +346,11 @@ export function makeCard(
     editor.append(
       controls,
       noteLabel,
+      ...(collectionPicker ? [collectionPicker.node] : []),
       ...(reviewEditor ? [reviewEditor.node] : []),
       footer,
       noteStatus,
+      ...(reviewEditor ? [reviewEditor.learningNode] : []),
     );
     if (organisationSaved)
       footer.append(
@@ -372,15 +375,23 @@ export function makeCard(
     update(annotation);
   });
   const context = element("details", { className: "saved-context" });
-  context.append(element("summary", { text: "Show context" }));
+  context.append(element("summary", { text: "Source and context" }));
   const contextBody = element("div", { className: "context-body" });
   context.append(contextBody);
   let contextRevision;
   function renderContext() {
-    const revision = JSON.stringify(annotation.context ?? null);
+    const revision = JSON.stringify([annotation.context ?? null, annotation.title, annotation.url, annotation.source]);
     if (revision === contextRevision) return;
     contextRevision = revision;
     contextBody.replaceChildren();
+    if (annotation.url) {
+      contextBody.append(
+        element("strong", { text: "Source" }),
+        element("p", { text: annotation.title || annotation.url }),
+        element("p", { className: "muted", text: annotation.url }),
+        element("button", { text: "Open original", on: { click: () => void jump(annotation) } }),
+      );
+    }
     const snapshot = annotation.context;
     if (!snapshot) {
       contextBody.append(

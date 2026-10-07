@@ -906,3 +906,44 @@ nativeTest &&
     await a.sync.run();
     assert.equal(a.data[REVIEW_EVENTS_KEY].length, 2);
   });
+
+if (nativeTest) test("study sheets and card events converge, old clients refuse schema 6 and later review edits cannot downgrade it", async () => {
+  const { buildLearningSheet } = await import("../src/learning-data.js");
+  const { REVIEW_EVENTS_KEY, reviewSchedule } = await import("../src/review-data.js");
+  const f = await fixture(), saved = row(), key = `annotations:${saved.conversation}`;
+  saved.anchor.exact = "flat out = খুব ব্যস্ত\ntake a jab at = খোঁচা দেওয়া"; saved.anchor.end = saved.anchor.exact.length;
+  saved.learningSheet = await buildLearningSheet(saved, 1000);
+  saved.learningSheet.entries.forEach((e) => { e.card.enabled = true; });
+  const a = client(f.call, { [key]: [saved] }), b = client(f.call);
+  await a.sync.connect(); await a.sync.run(); await b.sync.connect(); await b.sync.run();
+  assert.equal(a.data[SYNC_KEY].error, ""); assert.equal(b.data[SYNC_KEY].error, "");
+  assert.deepEqual(b.data[key][0].learningSheet, saved.learningSheet);
+  const event = { id: "learning-event", conversation: saved.conversation, highlightId: saved.id, cardId: saved.learningSheet.entries[0].card.id, at: 1500, action: "remembered" };
+  await a.sync.commit({ [REVIEW_EVENTS_KEY]: [event] }); await a.sync.run(); await b.sync.run();
+  assert.equal(reviewSchedule(b.data[key][0], b.data[REVIEW_EVENTS_KEY], event.cardId).due, 1500 + 86400000);
+  assert.equal(reviewSchedule(b.data[key][0], b.data[REVIEW_EVENTS_KEY], saved.learningSheet.entries[1].card.id).due, 1000);
+  const old = await f.call({ client: "old", cursor: 0, operations: [], annotationSchema: 3, paletteSchema: 1, organisationSchema: 2 });
+  assert.equal(old.ok, false); assert.match(old.error, /study sheets/);
+  await a.sync.commit({ [key]: [{ ...a.data[key][0], review: { enabled: false, enabledAt: 1000, updatedAt: 1000, question: "legacy", answer: "answer" } }] }); await a.sync.run();
+  assert.equal(a.data[SYNC_KEY].error, "");
+  assert.equal(execFileSync("sqlite3", [join(f.root, "highlights.sqlite"), "SELECT value FROM meta WHERE key='schema'"], { encoding: "utf8" }).trim(), "6");
+  await stat(join(f.root, "highlights.sqlite.before-learning.sqlite"));
+  const invalid = structuredClone(saved); invalid.learningSheet.entries[0].card.answer = "wrong fragment";
+  const rejected = await f.call({ client: "new", cursor: 0, operations: [{ kind: "seed", op: "bad-study", row: invalid, base: 0 }], annotationSchema: 3, paletteSchema: 1, organisationSchema: 2, learningSchema: 1 });
+  assert.equal(rejected.ok, false); assert.match(rejected.error, /study entry/);
+});
+
+test("an old helper cannot receive a sheet seed before capability confirmation; pending data remains local", async () => {
+  const { buildLearningSheet } = await import("../src/learning-data.js");
+  const saved = row(), key = `annotations:${saved.conversation}`;
+  saved.anchor.exact = "flat out = very busy"; saved.anchor.end = saved.anchor.exact.length;
+  saved.learningSheet = await buildLearningSheet(saved, 1000);
+  let sentLearning = false;
+  const a = client(async (message) => {
+    if (message.operations.some((op) => op.row?.learningSheet)) sentLearning = true;
+    return { ok: true, protocol: 1, annotationSchema: 3, paletteSchema: 1, organisationSchema: 2, database: "old", ack: message.operations.map((op) => op.op), cursor: 0, more: false, conflictCount: 0, changes: [], paletteChanges: [], organisationChanges: [] };
+  }, { [key]: [saved] });
+  await a.sync.connect(); await a.sync.run();
+  assert.equal(sentLearning, false); assert.match(a.data[SYNC_KEY].error, /study sheets/);
+  assert.ok(a.data[SYNC_KEY].pending.length); assert.deepEqual(a.data[key][0].learningSheet, saved.learningSheet);
+});

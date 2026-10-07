@@ -21,7 +21,7 @@ import {
 
 export function makeRecallControls({ row, fields, accept }) {
   const node = element("details", { className: "local-recall" });
-  const summary = element("summary", { text: "Local recall" });
+  const summary = element("summary", { text: "Experimental local drafts" });
   const body = element("div", { className: "local-recall-body" });
   const toggle = element("button", { text: "Enable local recall" });
   toggle.disabled = true;

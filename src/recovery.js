@@ -1,3 +1,4 @@
+import { copyLearningSheet } from "./learning-data.js";
 // Recovery deliberately ignores old offsets and provider message IDs. Those
 // describe the source page, and cannot disambiguate passages on another page.
 export function recoveryMatch(text, anchor) {
@@ -55,9 +56,10 @@ export function recoveryCopies(
       skipped++;
       continue;
     }
-    const { source: _source, review: _review, ...original } = row;
+    const { source: _source, review: _review, learningSheet: _sheet, ...original } = row;
     rows.push({
       ...original,
+      ...(_sheet ? { learningSheet: copyLearningSheet(_sheet, uuid) } : {}),
       id: uuid(),
       conversation: target.conversation,
       provider: target.provider,

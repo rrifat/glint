@@ -1,3 +1,4 @@
+import { checkLearningRow, learningMarkdown } from "./learning-data.js";
 import { REVIEW_EVENTS_KEY, validateReviewEvent } from "./review-data.js";
 import {
   COLLECTIONS_KEY,
@@ -37,7 +38,7 @@ export function createBackup(data) {
     format: FORMAT,
     ...(organisation ? { collections, memberships } : {}),
     // Older Glint versions must not discard the conservative recovery policy.
-    ...(annotations.some((row) => row.review) ||
+    ...(annotations.some((row) => row.review || row.learningSheet) ||
     (data[REVIEW_EVENTS_KEY] || []).some((e) =>
       references.has(JSON.stringify([e.conversation, e.highlightId])),
     )
@@ -48,7 +49,8 @@ export function createBackup(data) {
         }
       : {}),
     version:
-      annotations.some((row) => row.review) ||
+      annotations.some((row) => row.learningSheet) || (data[REVIEW_EVENTS_KEY] || []).some((e) => e.cardId && references.has(JSON.stringify([e.conversation, e.highlightId]))) ? 6 :
+      annotations.some((row) => row.review || row.learningSheet) ||
       (data[REVIEW_EVENTS_KEY] || []).some((e) =>
         references.has(JSON.stringify([e.conversation, e.highlightId])),
       )
@@ -68,10 +70,10 @@ export function createBackup(data) {
 export function validateBackup(backup) {
   if (
     backup?.format !== FORMAT ||
-    ![1, 2, 3, 4, 5].includes(backup.version) ||
+    ![1, 2, 3, 4, 5, 6].includes(backup.version) ||
     !Array.isArray(backup.annotations)
   )
-    throw new Error("Choose a Glint JSON backup (version 1–5).");
+    throw new Error("Choose a Glint JSON backup (version 1–6).");
   if (
     backup.version < 4 &&
     (backup.collections !== undefined || backup.memberships !== undefined)
@@ -110,6 +112,7 @@ export function validateBackup(backup) {
       !validSource(row) ||
       (needsSourceSchema(row) && backup.version < 3) ||
       (hasOrganisation(row) && backup.version < 4) ||
+      (row.learningSheet !== undefined && backup.version < 6) ||
       !(row.messageId === null || typeof row.messageId === "string") ||
       !Number.isFinite(row.createdAt) ||
       row.createdAt < 0 ||
@@ -193,10 +196,11 @@ export function validateBackup(backup) {
       },
     });
     if (!validSource(normalized)) invalid();
+    if (normalized.learningSheet) checkLearningRow(normalized);
     return normalized;
   });
   if (backup.version >= 4) validateBackupOrganisation(backup, annotations);
-  if (backup.version === 5) validateReviewEvents(backup, annotations);
+  if (backup.version >= 5) validateReviewEvents(backup, annotations);
   else if (backup.annotations.some((row) => row.review !== undefined))
     throw new Error("Review data requires backup format 5.");
   return annotations;
@@ -232,6 +236,7 @@ function validateReviewEvents(backup, annotations) {
   const references = new Set(
     annotations.map((row) => JSON.stringify([row.conversation, row.id])),
   );
+  if (backup.version < 6 && backup.reviewEvents.some((e) => e.cardId !== undefined)) throw new Error("Study card events require backup format 6.");
   const events = backup.reviewEvents.map(validateReviewEvent).map((event) => {
     const original = backup.annotations.find(
       (row) =>
@@ -255,7 +260,7 @@ function validateReviewEvents(backup, annotations) {
 export async function importChanges(backup, readAll) {
   const imported = validateBackup(backup);
   const events =
-    backup.version === 5 ? validateReviewEvents(backup, imported) : [];
+    backup.version >= 5 ? validateReviewEvents(backup, imported) : [];
   const data = await readAll();
   const changes = {};
   const ids = new Map();
@@ -370,6 +375,7 @@ export function readableExport(backup, format = "txt") {
           .map((line) => `${md ? "> " : ""}${escape(line)}`),
         "",
       );
+      if (row.learningSheet) lines.push(learningMarkdown(row, row.learningSheet), "");
       if (row.note) lines.push(`Note: ${escape(row.note)}`, "");
       if (row.source) lines.push(`Document: ${escape(row.source.name)}`, "");
       lines.push(

@@ -56,7 +56,7 @@ const userPhrases = [
     temperature: 0,
   },
 ];
-const cases = process.argv.includes("--user-phrases")
+let cases = process.argv.includes("--user-phrases")
   ? userPhrases
   : [
       {
@@ -96,6 +96,17 @@ const cases = process.argv.includes("--user-phrases")
         exercise: "expression",
       },
     ];
+const studySheetEvaluation = process.argv.includes("--study-sheets");
+if (studySheetEvaluation) {
+  cases = [
+    ...userPhrases.slice(0, 3).map((item) => ({ ...item, detail: "example", exercise: "usage" })),
+    { id: "repeated-busy", quote: "flat out", after: "কাজের চাপে খুব ব্যস্ত। I am flat out at work today.", exercise: "usage", detail: "example", temperature: 0 },
+    { id: "repeated-speed", quote: "flat out", after: "যত দ্রুত সম্ভব। The car was going flat out.", exercise: "usage", detail: "example", temperature: 0 },
+    { id: "bangla-cue", quote: "take a jab at", after: "ওই মন্তব্যগুলো দিয়ে সে আমাকে উসকে দেওয়ার চেষ্টা করছিল।", exercise: "usage", detail: "example", temperature: 0 },
+    { id: "english-pair", quote: "a piece of cake", after: "Something that is very easy to do.", exercise: "usage", detail: "example", temperature: 0 },
+    { id: "ambiguous-refusal", quote: "bank", after: "", exercise: "usage", detail: "example", temperature: 0 },
+  ];
+}
 const report = {
   at: new Date().toISOString(),
   platform: `${process.platform}/${process.arch}`,
@@ -130,6 +141,7 @@ for (const modelId of models) {
       report.results.push({ modelId, case: item, sourceError: error.message });
       continue;
     }
+    if (studySheetEvaluation) source.targetExpression = item.quote;
     const process = spawn(join(support, "GlintRecall/glint-recall"), [], {
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -196,4 +208,6 @@ for (const modelId of models) {
     await writeFile(output, JSON.stringify(report, null, 2) + "\n");
   }
 }
+await mkdir(resolve(output, ".."), { recursive: true });
+await writeFile(output, JSON.stringify(report, null, 2) + "\n");
 console.log(`Saved ${output}`);

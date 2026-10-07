@@ -3,6 +3,7 @@ import {
   validateReview,
   validateReviewEvent,
   sourceRevision,
+  reviewMaterial,
 } from "./review-data.js";
 import { keyFor } from "./storage.js";
 export async function reviewChanges(storage, message, now = Date.now()) {
@@ -17,10 +18,11 @@ export async function reviewChanges(storage, message, now = Date.now()) {
   if (index < 0) throw new Error("This highlight no longer exists.");
   const row = rows[index];
   if (message.action === "event") {
-    if (!row.review?.enabled || row.archived)
+    const review = reviewMaterial(row, message.cardId);
+    if (!review?.enabled || row.archived)
       throw new Error("This highlight is no longer enabled for review.");
     if (
-      message.reviewRevision !== JSON.stringify(row.review) ||
+      message.reviewRevision !== JSON.stringify(review) ||
       message.sourceRevision !== (await sourceRevision(row))
     )
       throw new Error(
@@ -32,6 +34,7 @@ export async function reviewChanges(storage, message, now = Date.now()) {
       highlightId: row.id,
       at: message.at,
       action: message.result,
+      ...(message.cardId !== undefined ? { cardId: message.cardId } : {}),
     });
     if (event.at > now + 60000)
       throw new Error("Review time is in the future.");

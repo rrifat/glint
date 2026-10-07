@@ -298,18 +298,9 @@ try {
   );
   await click("Enable local recall");
   await until(async () => {
-    const status = await evaluate(
-      panel,
-      'document.querySelector(".local-recall .recall-status").textContent',
-    );
-    if (status.startsWith("Ready.")) return true;
-    if (
-      await evaluate(
-        panel,
-        '!document.querySelector(".local-recall button").disabled',
-      )
-    )
-      throw new Error(status);
+    const state = await evaluate(panel, '({status:document.querySelector(".local-recall .recall-status").textContent, busy:document.querySelector(".local-recall button").disabled})');
+    if (state.status.startsWith("Ready.")) return true;
+    if (!state.busy && state.status) throw new Error(state.status);
   });
   if (shortContext && !expressionLearning) {
     await click("Generate recall draft");
@@ -513,6 +504,50 @@ try {
     await until(()=>evaluate(panel,"!pairCard.querySelector('[aria-label=\"Expression to practise\"]').parentElement.parentElement.hidden"));
     await screenshots("paired-recall");
     console.log("PASS: complete paired-expression chooser, exact Bengali cue/English answer, source preservation and no AI provenance.");
+    const studyClick = text => evaluate(panel, `[...pairCard.querySelectorAll('.learning-editor button')].find(button=>button.textContent===${JSON.stringify(text)}).click()`);
+    assert.equal(await evaluate(panel, "pairCard.querySelector('.learning-editor').open"), false);
+    assert.equal(await evaluate(panel, "pairCard.querySelector('.review-editor').contains(pairCard.querySelector('.learning-editor'))"), false);
+    await screenshots("general-highlight-editor");
+    await evaluate(panel, "pairCard.querySelector('.learning-editor').open=true");
+    await studyClick("Build study sheet");
+    await until(()=>evaluate(panel,"pairCard.querySelectorAll('.learning-entry').length===3"));
+    assert.deepEqual(await evaluate(panel,"[...pairCard.querySelectorAll('.learning-entry textarea[aria-label^=English][aria-label*=expression]')].map(input=>input.value)"),["What remains to be done?","get a feature working","a lightweight model"]);
+    await evaluate(panel, `(()=>{const input=pairCard.querySelector('[aria-label="Usage notes 2"]');input.value='Keep this combined note';input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+    await studyClick("Enable selected cards for review");
+    await studyClick("Save study sheet");
+    await until(async()=> (await pairedSaved()).learningSheet?.entries.length===3);
+    const sheetBefore=(await pairedSaved()).learningSheet;
+    assert.equal(sheetBefore.entries.every(entry=>entry.card.enabled),true);
+    assert.equal(new Set(sheetBefore.entries.map(entry=>entry.card.id)).size,3);
+    await studyClick("Rebuild study sheet");
+    await until(()=>evaluate(panel,"!![...pairCard.querySelectorAll('button')].find(button=>button.textContent==='Apply approved changes')"));
+    await studyClick("Apply approved changes"); await studyClick("Save study sheet");
+    await until(async()=> (await pairedSaved()).learningSheet.updatedAt>sheetBefore.updatedAt);
+    assert.equal((await pairedSaved()).learningSheet.entries[1].notes,'Keep this combined note');
+    assert.deepEqual((await pairedSaved()).learningSheet.entries.map(entry=>entry.card.id),sheetBefore.entries.map(entry=>entry.card.id));
+    assert.match(await evaluate(panel, "pairCard.querySelector('.learning-summary-state').textContent"), /3 expressions/);
+    await evaluate(panel,"pairCard.querySelector('.local-recall').open=false");
+    await screenshots("study-sheet");
+    await evaluate(panel,"[...document.querySelectorAll('button')].find(button=>button.textContent==='Review').click()");
+    await until(()=>evaluate(panel,"![...document.querySelectorAll('button')].find(button=>button.textContent==='Review up to 5 due highlights').disabled"));
+    await evaluate(panel,"[...document.querySelectorAll('button')].find(button=>button.textContent==='Review up to 5 due highlights').click()");
+    await until(()=>evaluate(panel,"!!document.querySelector('.recall-question')"));
+    if (!(await evaluate(panel,"document.querySelector('.recall-question').textContent")).includes('আর কী কী')) {
+      await evaluate(panel,"[...document.querySelectorAll('button')].find(button=>button.textContent==='Skip').click()");
+      await until(()=>evaluate(panel,"document.querySelector('.recall-question').textContent.includes('আর কী কী')"));
+    }
+    assert.match(await evaluate(panel,"document.querySelector('.recall-question').textContent"),/আর কী কী/);
+    await evaluate(panel,"[...document.querySelectorAll('button')].find(button=>button.textContent==='Reveal passage and answer').click()");
+    await until(()=>evaluate(panel,"document.querySelector('.review-session button').hidden"));
+    assert.equal(await evaluate(panel,"!![...document.querySelectorAll('summary')].find(summary=>summary.textContent==='View combined study sheet')"),true);
+    await evaluate(panel,"[...document.querySelectorAll('button')].find(button=>button.textContent==='Remembered').click()");
+    await until(()=>evaluate(panel,"document.querySelector('.recall-question').textContent.includes('feature-টাকে')"));
+    const reviewEvents = await evaluate(panel,"(async()=> (await chrome.storage.local.get('glint-review-events-v1'))['glint-review-events-v1'])()");
+    assert.equal(reviewEvents.length,1); assert.equal(reviewEvents[0].cardId,sheetBefore.entries[0].card.id);
+    const transfer = await page(`chrome-extension://${extensionId}/transfer.html`);
+    assert.equal((await evaluate(transfer, "chrome.runtime.sendMessage({type:'export'})")).backup.version,6);
+    console.log("PASS: combined sheet, three independent cards, saved edits/IDs preserved on rebuild, review reveal/event and format 6 export.");
+
   }
   console.log(
     JSON.stringify(

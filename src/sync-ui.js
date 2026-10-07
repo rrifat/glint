@@ -1,3 +1,4 @@
+import { copyLearningSheet } from "./learning-data.js";
 import { SYNC_KEY } from "./local-sync.js";
 import { syncError } from "./sync-errors.js";
 import { createSyncSession, hasSyncWork } from "./sync-session.js";
@@ -183,6 +184,7 @@ export function mountSyncPage({ browser, document, window, downloadURL = "" }) {
           const annotation = {
             ...item.row,
             id: crypto.randomUUID(),
+            ...(item.row.learningSheet ? { learningSheet: copyLearningSheet(item.row.learningSheet) } : {}),
             createdAt: Date.now(),
           };
           await request({

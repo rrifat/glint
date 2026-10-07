@@ -70,7 +70,7 @@ export async function linkSource(msg, sender, commit) {
   // deletion plus a new record; offline edits cannot undo the chosen source.
   const replacement = validateBackup({
     format: "glint-backup",
-    version: 5,
+    version: 6,
     reviewEvents: [],
     collections: [],
     memberships: [],

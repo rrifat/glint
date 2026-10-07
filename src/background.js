@@ -1,3 +1,4 @@
+import { learningChanges } from "./learning-service.js";
 import { reviewChanges } from "./review-service.js";
 import { recallSource } from "./recall-source.js";
 import { REVIEW_EVENTS_KEY, ensureReviewMigration } from "./review-data.js";
@@ -208,6 +209,7 @@ onMessage((msg, sender) => {
       "save",
       "organisation",
       "review",
+      "learning-sheet",
       "context-preview",
       "context-confirm",
       "saved-colors",
@@ -233,6 +235,11 @@ onMessage((msg, sender) => {
     }));
   const task = serial(async () => {
     await ensureIdentityMigration(browser.storage.local);
+    if (msg.type === "learning-sheet") {
+      if (!syncUI(sender) || sender?.url?.split("?")[0] !== browser.runtime.getURL("sidebar.html")) throw new Error("Edit study sheets from Glint.");
+      await sync.commit(await learningChanges(browser.storage.local, msg));
+      return;
+    }
     if (msg.type === "review") {
       if (
         !syncUI(sender) ||
@@ -395,7 +402,7 @@ onMessage((msg, sender) => {
       rows.push(
         validateBackup({
           format: "glint-backup",
-          version: 5,
+          version: 6,
           reviewEvents: [],
           annotations: [a],
           collections: [],
@@ -455,6 +462,7 @@ onMessage((msg, sender) => {
         "save",
         "organisation",
         "review",
+        "learning-sheet",
         "context-confirm",
         "update",
         "delete",

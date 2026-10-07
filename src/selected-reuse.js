@@ -1,3 +1,4 @@
+import { learningMarkdown } from "./learning-data.js";
 import { browser } from "./browser.js";
 import { element } from "./sidebar-ui.js";
 import { readConversation } from "./storage.js";
@@ -38,6 +39,7 @@ export function formatSelection(
         `Document: ${mode === "markdown" ? markdown(row.source.name) : row.source.name}`,
       );
     chunks.push(`Captured: ${new Date(row.createdAt).toISOString()}`);
+    if (row.learningSheet) chunks.push(learningMarkdown(row, row.learningSheet, { notes, context }));
     if (notes && row.note)
       chunks.push(
         `User note:\n${mode === "markdown" ? markdown(row.note) : row.note}`,

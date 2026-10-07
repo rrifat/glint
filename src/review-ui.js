@@ -1,3 +1,5 @@
+import { makeLearningEditor } from "./learning-ui.js";
+import { learningMarkdown } from "./learning-data.js";
 import { readDraft, writeDraft } from "./editor-drafts.js";
 import { makeRecallControls } from "./recall-ui.js";
 import { expressionContext } from "./recall-expression.js";
@@ -13,9 +15,11 @@ import { LIBRARY_KEY, readConversation } from "./storage.js";
 import {
   REVIEW_EVENTS_KEY,
   reviewSchedule,
+  reviewMaterial,
+  reviewCards,
   sourceRevision,
 } from "./review-data.js";
-export function makeReviewEditor(row, dirty) {
+export function makeReviewEditor(row, dirty, options) {
   const node = element("section", { className: "review-editor" });
   const enabled = element("input", { attrs: { type: "checkbox" } });
   enabled.checked = !!row.review?.enabled;
@@ -49,7 +53,12 @@ export function makeReviewEditor(row, dirty) {
     text: "Recall answer",
   });
   answerLabel.append(answer);
-  node.append(label, questionLabel, answerLabel);
+  const learning = makeLearningEditor(row, dirty, options);
+  node.append(
+    element("h3", { text: "Review question" }),
+    element("p", { className: "muted", text: "Remember a fact, idea or explanation from this passage. Review is optional; leave the answer blank to reveal the original passage." }),
+    label, questionLabel, answerLabel,
+  );
   const original = () =>
     JSON.stringify([
       !!row.review?.enabled,
@@ -99,9 +108,10 @@ export function makeReviewEditor(row, dirty) {
     ]);
   const editor = {
     node,
+    learningNode: learning.node,
     question,
     answer,
-    changed: () => current() !== baseline,
+    changed: () => current() !== baseline || learning.changed(),
     value() {
       if (!row.review && !enabled.checked && !question.value && !answer.value)
         return undefined;
@@ -141,6 +151,7 @@ export function makeReviewEditor(row, dirty) {
       });
     },
     reset() {
+      learning.reset();
       recall.clear();
       enabled.checked = !!row.review?.enabled;
       question.value = row.review?.question || "";
@@ -158,8 +169,9 @@ export function makeReviewEditor(row, dirty) {
     accept: (draft) => editor.acceptDraft(draft),
   });
   node.append(recall.node);
-  editor.cancelGeneration = () => recall.clear();
+  editor.cancelGeneration = () => { recall.clear(); learning.cancel(); };
   editor.update = (next) => {
+    learning.update(next);
     const reviewChanged =
       JSON.stringify(row.review) !== JSON.stringify(next.review);
     const sourceChanged =
@@ -194,7 +206,7 @@ export function makeReviewEditor(row, dirty) {
     }
     baseline = original();
   };
-  editor.dispose = () => recall.dispose();
+  editor.dispose = () => { recall.dispose(); learning.dispose(); };
   return editor;
 }
 export function makeReview({ showError, jump }) {
@@ -231,6 +243,7 @@ export function makeReview({ showError, jump }) {
     session = false,
     practising = false,
     current,
+    currentCardId,
     revision,
     pendingEvent,
     generation = 0;
@@ -256,9 +269,9 @@ export function makeReview({ showError, jump }) {
         if (token !== version) return;
         for (const row of await readConversation(summary.conversation)) {
           if (row.archived) continue;
-          if (row.review?.enabled)
-            enabled.push({ row, ...reviewSchedule(row, events) });
-          else if (row.createdAt < Date.now() - 7 * 86400000) {
+          const cards = reviewCards(row);
+          for (const item of cards) enabled.push({ ...item, ...reviewSchedule(row, events, item.cardId) });
+          if (!cards.length && row.createdAt < Date.now() - 7 * 86400000) {
             older.push(row);
             older.sort(
               (a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id),
@@ -277,7 +290,7 @@ export function makeReview({ showError, jump }) {
       );
       const due = available.filter((item) => item.due <= Date.now()).length;
       status.textContent = due
-        ? `${due} highlights ready to review.`
+        ? `${due} cards ready to review.`
         : available.length
           ? `Nothing is due. Next review: ${new Date(available[0].due).toLocaleString()}.`
           : "Nothing is due. Mark a highlight for review to start.";
@@ -333,21 +346,23 @@ export function makeReview({ showError, jump }) {
           (r) => r.id === item.id,
         );
       if (token !== generation || !session) return;
-      if (!row?.review?.enabled || row.archived) {
+      const material = row && reviewMaterial(row, item.cardId);
+      if (!material?.enabled || row.archived) {
         queue.shift();
         continue;
       }
       current = row;
+      currentCardId = item.cardId;
       revision = await sourceRevision(row);
-      const generatedModel = row.review.generated?.model;
+      const generatedModel = material.generated?.model;
       const generatedRevision = isRecallModel(generatedModel)
         ? await recallSourceRevision(row, generatedModel)
         : revision;
       if (token !== generation) return;
       status.textContent = `${queue.length} left in this ${practising ? "practice" : "review"} session.`;
-      const schedule = reviewSchedule(row, eventsSnapshot);
+      const schedule = reviewSchedule(row, eventsSnapshot, item.cardId);
       if (token !== generation) return;
-      if (schedule.lastReviewed && row.review.updatedAt > schedule.lastReviewed)
+      if (schedule.lastReviewed && material.updatedAt > schedule.lastReviewed)
         card.append(
           element("p", {
             className: "muted",
@@ -356,24 +371,24 @@ export function makeReview({ showError, jump }) {
         );
       const question = element("p", {
         className: "recall-question",
-        text: row.review.question || "What do you remember about this passage?",
+        text: material.question || "What do you remember about this passage?",
       });
       const reveal = element("button", { text: "Reveal passage and answer" });
       const result = element("div");
       result.hidden = true;
       result.append(element("p", { text: row.anchor.exact }));
-      if (row.review.answer && row.review.answer !== row.anchor.exact)
+      if (material.answer && material.answer !== row.anchor.exact)
         result.append(
           element("strong", {
-            text: row.review.generated
+            text: material.generated
               ? "AI-assisted answer — check against the passage"
               : "Your answer",
           }),
-          element("p", { text: row.review.answer }),
+          element("p", { text: material.answer }),
         );
       if (
-        row.review.generated &&
-        row.review.generated.sourceRevision !== generatedRevision
+        material.generated &&
+        material.generated.sourceRevision !== generatedRevision
       )
         result.append(
           element("p", {
@@ -391,6 +406,12 @@ export function makeReview({ showError, jump }) {
           result.append(
             element("p", { text: `${field}: ${row.context[field]}` }),
           );
+      if (row.learningSheet) {
+        if (row.learningSheet.sourceRevision !== revision) result.append(element("p", { text: "This sheet was built from an older source snapshot. Check its source references and rebuild if needed." }));
+        const sheet = element("details", { className: "learning-source" });
+        sheet.append(element("summary", { text: "View combined study sheet" }), element("pre", { className: "learning-sheet-text", text: learningMarkdown(row, row.learningSheet) }));
+        result.append(sheet);
+      }
       result.append(
         element("button", {
           text: "Open original",
@@ -405,7 +426,7 @@ export function makeReview({ showError, jump }) {
         if (
           !fresh ||
           (await sourceRevision(fresh)) !== revision ||
-          JSON.stringify(fresh.review) !== JSON.stringify(row.review) ||
+          JSON.stringify(reviewMaterial(fresh, item.cardId)) !== JSON.stringify(material) ||
           fresh.archived
         ) {
           status.textContent =
@@ -436,7 +457,8 @@ export function makeReview({ showError, jump }) {
           },
         },
       });
-      if (row.review.generated)
+      card.append(element("small", { text: item.cardId ? "English expression card" : "Review question" }));
+      if (material.generated)
         card.append(element("small", { text: "AI-assisted recall question" }));
       card.append(
         element("p", { text: row.title || row.url }),
@@ -468,14 +490,15 @@ export function makeReview({ showError, jump }) {
       return;
     }
     try {
-      await requireBackgroundFeature("review");
+      await requireBackgroundFeature(currentCardId ? "learningSheet" : "review");
       const r = await browser.runtime.sendMessage({
         type: "review",
         action: "event",
         conversation: current.conversation,
         highlightId: current.id,
         sourceRevision: revision,
-        reviewRevision: JSON.stringify(current.review),
+        reviewRevision: JSON.stringify(reviewMaterial(current, currentCardId)),
+        ...(currentCardId ? { cardId: currentCardId } : {}),
         ...pendingEvent,
       });
       if (!r?.ok)
@@ -490,12 +513,13 @@ export function makeReview({ showError, jump }) {
             id: pendingEvent.eventId,
             conversation: current.conversation,
             highlightId: current.id,
+            ...(currentCardId ? { cardId: currentCardId } : {}),
             at: pendingEvent.at,
             action: pendingEvent.result,
           },
         ];
       const item = queue.shift();
-      const identity = JSON.stringify([item.conversation, item.id]);
+      const identity = JSON.stringify([item.conversation, item.id, item.cardId]);
       if (action === "again" && queue.length && !repeated.has(identity)) {
         repeated.add(identity);
         queue.push(item);
@@ -522,6 +546,7 @@ export function makeReview({ showError, jump }) {
       .map((item) => ({
         conversation: item.row.conversation,
         id: item.row.id,
+        ...(item.cardId ? { cardId: item.cardId } : {}),
       }));
     session = true;
     start.hidden = practice.hidden = suggestions.hidden = true;

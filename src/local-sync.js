@@ -1,3 +1,4 @@
+import { ensureLearningMigration } from "./learning-data.js";
 import {
   REVIEW_EVENTS_KEY,
   validateReviewEvent,
@@ -25,7 +26,7 @@ const bytes = (value) => new TextEncoder().encode(JSON.stringify(value)).length;
 function checked(row) {
   const normalized = validateBackup({
     format: "glint-backup",
-    version: 5,
+    version: 6,
     reviewEvents: [],
     annotations: [row],
     collections: [],
@@ -77,13 +78,14 @@ export function createLocalSync(browser, serial) {
       remainingConversations: s?.bootstrap.length || 0,
     };
   }
+  const hasLearning = (message) => message.operations?.some((op) => op.row?.learningSheet || (op.entity === "review-event" && op.row?.cardId));
   async function native(message) {
     if (typeof browser.runtime.sendNativeMessage !== "function")
       throw new Error(
         "This browser has not exposed native messaging to Glint. Reload the updated Glint extension from the extensions page, then reopen Sync on this Mac.",
       );
     if (
-      message.operations?.some(
+      hasLearning(message) || message.operations?.some(
         (op) => op.entity === "review-event" || op.row?.review,
       )
     ) {
@@ -94,6 +96,7 @@ export function createLocalSync(browser, serial) {
         annotationSchema: 3,
         paletteSchema: 1,
         organisationSchema: 2,
+        learningSchema: 1,
         ...message,
         operations: [],
       });
@@ -101,6 +104,7 @@ export function createLocalSync(browser, serial) {
         throw new Error(
           capability?.error || "Could not verify the Mac helper.",
         );
+      if (hasLearning(message) && capability.learningSchema !== 1) throw new Error("Update Glint for Mac to sync study sheets and cards. Pending changes remain saved locally.");
       if ((capability.organisationSchema ?? 0) < 2)
         throw new Error(
           "Update Glint for Mac to sync review progress. Pending changes remain saved locally.",
@@ -111,8 +115,10 @@ export function createLocalSync(browser, serial) {
       annotationSchema: 3,
       paletteSchema: 1,
       organisationSchema: 2,
+      learningSchema: 1,
       ...message,
     });
+    if (hasLearning(message) && result?.learningSchema !== 1) throw new Error("Update Glint for Mac to sync study sheets and cards. Pending changes remain saved locally.");
     if (
       (result?.organisationSchema ?? 0) < 2 &&
       message.operations?.some(
@@ -227,6 +233,7 @@ export function createLocalSync(browser, serial) {
     s.pending.push({ op, entity, id: row.id });
   }
   async function commit(changes) {
+    if (Object.entries(changes).some(([key, rows]) => key.startsWith("annotations:") && rows.some((row) => row.learningSheet))) await ensureLearningMigration(storage);
     if (
       changes[REVIEW_EVENTS_KEY] ||
       Object.entries(changes).some(
@@ -383,17 +390,14 @@ export function createLocalSync(browser, serial) {
       await storage.set(changes);
     }
     const operations = [];
-    let size = 0;
     for (const descriptor of s.pending.slice(0, 25)) {
       const op = await read(pendingKey(descriptor.op), null);
       if (!op)
         throw new Error(
           "A pending sync record is missing. Export a backup before repairing local storage.",
         );
-      const length = bytes(op);
-      if (size + length > 400 * 1024) break;
+      if (bytes({ protocol: 1, annotationSchema: 3, paletteSchema: 1, organisationSchema: 2, learningSchema: 1, client: s.client, database: s.database, cursor: s.cursor, operations: [...operations, op] }) > 400 * 1024) break;
       operations.push(op);
-      size += length;
     }
     if (s.pending.length && !operations.length)
       throw new Error("A pending sync record is too large.");
@@ -545,6 +549,7 @@ export function createLocalSync(browser, serial) {
       result.changes.some((item) => item.row.review)
     )
       await ensureReviewMigration(storage);
+    if (result.changes.some((item) => item.row.learningSheet)) await ensureLearningMigration(storage);
     await storage.set(changes);
     if (ack.size) await storage.remove([...ack].map(pendingKey));
     return (
