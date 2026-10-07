@@ -63,12 +63,14 @@ const sdk = execFileSync("xcrun", ["--show-sdk-path"], {
 const hostArchitecture = process.arch === "arm64" ? "arm64" : "x86_64";
 for (const [name, inputs] of [
   ["glint-sync", ["native/GlintSync.swift"]],
-  ["glint-recall", ["native/RecallHost.swift"]],
+  ["glint-recall", ["native/RecallModels.swift", "native/ExpressionRecall.swift", "native/RecallHost.swift"]],
   [
     "GlintSetup",
     [
       "native/SetupCore.swift",
+      "native/RecallModels.swift",
       "native/RecallSetup.swift",
+      "native/ModelManager.swift",
       "native/GlintSetup.swift",
     ],
   ],
@@ -141,6 +143,7 @@ await copyFile(
   `${app}/Resources/recall-model.json`,
 );
 await copyFile("config/recall-task.json", `${app}/Resources/recall-task.json`);
+await copyFile("config/recall-models.json", `${app}/Resources/recall-models.json`);
 await copyFile("native/browsers.json", `${app}/Resources/browsers.json`);
 await writeFile(
   `${app}/Resources/release.json`,

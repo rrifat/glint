@@ -19,33 +19,6 @@ final class RecallHost {
         else { throw RecallFailure(message: "Run Set up English recall in Glint for Mac.") }
         return value
     }
-    func ready() throws -> [String: Any] {
-        let os = ProcessInfo.processInfo.operatingSystemVersion
-        guard os.majorVersion > 13 || os.majorVersion == 13 && os.minorVersion >= 3 else {
-            throw RecallFailure(
-                message: "Local recall needs macOS 13.3 or later. Manual review remains available.")
-        }
-        let model = try object("recall-model.json")
-        let receipt = try object("receipt.json")
-        guard model["protocol"] as? Int == 1, receipt["protocol"] as? Int == 1,
-            receipt["revision"] as? String == model["revision"] as? String,
-            receipt["modelSha256"] as? String == model["modelSha256"] as? String
-        else { throw RecallFailure(message: "Update local recall using Glint for Mac.") }
-        let file = root.appendingPathComponent("assets/model.gguf")
-        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
-        guard attributes[.type] as? FileAttributeType == .typeRegular,
-            (attributes[.size] as? NSNumber)?.int64Value
-                == (model["modelBytes"] as? NSNumber)?.int64Value,
-            (attributes[.modificationDate] as? Date)?.timeIntervalSince1970 == receipt[
-                "modelModified"] as? Double,
-            FileManager.default.isExecutableFile(
-                atPath: root.appendingPathComponent("assets/llama-b11429/llama-completion").path)
-        else {
-            throw RecallFailure(
-                message: "The local model is missing or changed. Run Set up English recall again.")
-        }
-        return model
-    }
     func send(_ value: [String: Any]) {
         output.lock()
         defer { output.unlock() }
@@ -83,13 +56,21 @@ final class RecallHost {
             state.unlock()
             return
         }
-        if type == "status" {
+        if type == "status" || type == "models" {
             do {
-                let model = try ready()
-                send([
-                    "id": id, "ok": true, "protocol": 1, "taskVersion": 1,
-                    "model": model["model"] ?? "Qwen3", "modelBytes": model["modelBytes"] ?? 0,
-                ])
+                let store = try RecallModels(root: root)
+                if type == "models" {
+                    send(["id": id, "ok": true, "protocol": 1, "taskVersion": 1, "modelManager": 1,
+                        "expressionRecall": 1,
+                        "models": store.rows(), "selectedModel": try store.selectedID() as Any? ?? NSNull()])
+                } else {
+                    if let value = message["modelId"], !(value is String) { throw RecallFailure(message: "Invalid local model.") }
+                    let model = try store.resolve(message["modelId"] as? String)
+                    send(["id": id, "ok": true, "protocol": 1, "taskVersion": 1, "modelManager": 1,
+                        "expressionRecall": 1,
+                        "model": model.model, "modelId": model.id, "reviewModel": model.reviewModel,
+                        "modelBytes": model.bytes])
+                }
             } catch { send(["id": id, "ok": false, "error": error.localizedDescription]) }
             return
         }
@@ -119,14 +100,14 @@ final class RecallHost {
         }
     }
     func generate(_ message: [String: Any], id: String) throws -> [String: Any] {
-        _ = try ready()
-        guard message["taskVersion"] as? Int == 1,
-            let passage = message["passage"] as? String, passage.utf16.count <= 1200,
-            let candidates = message["candidates"] as? [[String: Any]],
-            (1...12).contains(candidates.count)
+        let taskVersion = message["taskVersion"] as? Int ?? 0
+        let expression = taskVersion == 2
+        let passage = message["passage"] as? String ?? ""
+        let candidates = message["candidates"] as? [[String: Any]] ?? []
+        guard expression || taskVersion == 1 && passage.utf16.count <= 1200 && (1...12).contains(candidates.count)
         else { throw RecallFailure(message: "Invalid local recall source.") }
         let source = passage as NSString
-        for c in candidates {
+        for c in expression ? [] : candidates {
             guard let start = c["start"] as? Int, let end = c["end"] as? Int,
                 start >= 0, end > start, end <= source.length,
                 let text = c["text"] as? String, !text.isEmpty, text.utf16.count <= 60,
@@ -145,6 +126,9 @@ final class RecallHost {
             )
         }
         defer { flock(fd, LOCK_UN) }
+        if let value = message["modelId"], !(value is String) { throw RecallFailure(message: "Invalid local model.") }
+        let store = try RecallModels(root: root)
+        let model = try store.resolve(message["modelId"] as? String)
         let task = try object("recall-task.json")
         guard task["version"] as? Int == 1, let system = task["system"] as? String,
             let instruction = task["instruction"] as? String
@@ -155,25 +139,27 @@ final class RecallHost {
         let choices = candidates.enumerated().map {
             "\($0.offset): \(escaped($0.element["text"] as! String))"
         }.joined(separator: "\n")
-        let content = "\(instruction)\nSOURCE:\n\(escaped(passage))\nCANDIDATES:\n\(choices)"
+        let request = expression ? try ExpressionRequest.prepare(message, task: task) : nil
+        let content = request?.content ?? "\(instruction)\nSOURCE:\n\(escaped(passage))\nCANDIDATES:\n\(choices)"
         let prompt =
-            "<|im_start|>system\n\(system)<|im_end|>\n<|im_start|>user\n\(content)<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+            "<|im_start|>system\n\(request?.system ?? system)<|im_end|>\n<|im_start|>user\n\(content)<|im_end|>\n<|im_start|>assistant\n" + (model.template == "qwen3" ? "<think>\n\n</think>\n\n" : "")
         let grammar =
-            "root ::= "
-            + (candidates.indices.map { "\"\($0)\"" } + ["\"NONE\""]).joined(separator: " | ")
+            request == nil ? "root ::= "
+            + (candidates.indices.map { "\"\($0)\"" } + ["\"NONE\""]).joined(separator: " | ") : request!.grammar
         let process = Process()
         let input = Pipe()
         let stdout = Pipe()
-        process.executableURL = root.appendingPathComponent("assets/llama-b11429/llama-completion")
+        process.executableURL = store.runtime
         process.arguments = [
-            "-m", root.appendingPathComponent("assets/model.gguf").path,
+            "-m", store.modelFile(model).path,
             "--offline", "--device", "none", "-ngl", "0", "-t", "2", "-tb", "2",
-            "--poll", "0", "--poll-batch", "0", "--prio", "-1", "-c", "1024", "-b", "256", "-ub",
+            "--poll", "0", "--poll-batch", "0", "--prio", "-1", "-c", expression ? "2048" : "1024", "-b", "256", "-ub",
             "128",
             "--no-repack", "--no-conversation", "--no-display-prompt", "--no-escape", "--no-warmup",
             // This completion executable prints its answer through the logger;
             // --log-disable suppresses stdout too. Discard stderr separately.
-            "--no-context-shift", "--simple-io", "-n", "8", "--temp", "0", "--seed", "42",
+            "--no-context-shift", "--simple-io", "-n", request?.tokens ?? "8", "--temp", request?.temperature ?? "0", "--seed", expression ? String(arc4random_uniform(2147483647)) : "42",
+            "--top-k", "20", "--top-p", "0.9", "--min-p", "0",
             "--grammar", grammar, "-f", "/dev/stdin",
         ]
         // Engine configuration cannot be supplied by source text or browser messages.
@@ -216,11 +202,11 @@ final class RecallHost {
             try input.fileHandleForWriting.write(contentsOf: Data(prompt.utf8))
             try input.fileHandleForWriting.close()
         } catch { throw RecallFailure(message: "Could not pass the source to the local model.") }
-        // At most eight generated tokens. Still cap output from a damaged engine.
+        // Each task bounds generated tokens; also cap a damaged engine's output.
         var bytes = Data()
         while let chunk = try stdout.fileHandleForReading.read(upToCount: 1024), !chunk.isEmpty {
             bytes.append(chunk)
-            if bytes.count > 4096 {
+            if bytes.count > (expression ? 8192 : 4096) {
                 throw RecallFailure(message: "The local model returned an invalid response.")
             }
         }
@@ -243,15 +229,21 @@ final class RecallHost {
             String(data: bytes, encoding: .utf8)?.replacingOccurrences(
                 of: "[end of text]", with: ""
             ).trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if expression {
+            let draft = try ExpressionRequest.result(text, quote: message["quote"] as! String,
+                exampleRequired: (message["options"] as? [String: Any])?["detail"] as? String == "example")
+            return ["id": id, "ok": true, "draft": draft, "protocol": 1, "taskVersion": 2, "modelId": model.id,
+                "reviewModel": model.reviewModel.replacingOccurrences(of: "source-gap-v2", with: "expression-v1")]
+        }
         if text == "NONE" {
-            return ["id": id, "ok": true, "choice": "NONE", "protocol": 1, "taskVersion": 1]
+            return ["id": id, "ok": true, "choice": "NONE", "protocol": 1, "taskVersion": 1, "modelId": model.id, "reviewModel": model.reviewModel]
         }
         guard let choice = Int(text), candidates.indices.contains(choice), String(choice) == text
         else {
             throw RecallFailure(
                 message: "The local model could not choose a valid source phrase. Try again.")
         }
-        return ["id": id, "ok": true, "choice": choice, "protocol": 1, "taskVersion": 1]
+        return ["id": id, "ok": true, "choice": choice, "protocol": 1, "taskVersion": 1, "modelId": model.id, "reviewModel": model.reviewModel]
     }
 }
 func readExact(_ count: Int) throws -> Data? {

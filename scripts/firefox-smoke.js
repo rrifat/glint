@@ -544,7 +544,8 @@ try {
   );
   if (recallAssets) {
     const shortContext = process.argv.includes("--short-context");
-    const passage = shortContext
+    const expressionLearning = process.argv.includes("--expression");
+    const passage = expressionLearning ? "a piece of cake" : shortContext
       ? "needle or take a jab at"
       : "The visitor pass is valid for seven days. It can be extended once, but an extension requires approval from the reception desk.";
     const context = {
@@ -556,6 +557,7 @@ try {
       status: "complete",
       truncated: [],
     };
+    if (expressionLearning) context.after = "This task is very easy to do. এই কাজটি খুব সহজ।";
     await switchTo(source);
     await zen.evaluate(
       `document.body.insertAdjacentHTML('beforeend', '<p>'+${JSON.stringify(passage)}+'</p>')`,
@@ -579,6 +581,7 @@ try {
       url: fileURL,
       title: "English recall fixture",
       createdAt: Date.now(),
+      ...(expressionLearning ? { context } : {}),
     };
     assert.equal(
       (
@@ -602,7 +605,7 @@ try {
         '!!document.querySelector(".local-recall") && !document.querySelector(".local-recall button").disabled',
       ),
     );
-    if (shortContext) {
+    if (shortContext && !expressionLearning) {
       const refused = await zen.send({
         type: "recall-source",
         conversation: row.conversation,
@@ -634,20 +637,17 @@ try {
     await zen.evaluate(`${button("Enable local recall")}.click()`);
     await until(() =>
       zen.evaluate(
-        'document.querySelector(".local-recall [role=status]").textContent.startsWith("Ready.")',
+        'document.querySelector(".local-recall .recall-status").textContent.startsWith("Ready.")',
       ),
     );
     console.log("Firefox native recall enabled.");
+    if (expressionLearning) await zen.evaluate(`(()=>{const select=document.querySelector('[aria-label="Exercise"]');select.value='meaning';select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
     const started = Date.now();
     await zen.evaluate(`${button("Generate recall draft")}.click()`);
     await until(async () => {
-      if (
-        await zen.evaluate('!document.querySelector(".recall-proposal").hidden')
-      )
-        return true;
-      const status = await zen.evaluate(
-        'document.querySelector(".local-recall [role=status]").textContent',
-      );
+      const state = await zen.evaluate('({ready: !document.querySelector(".recall-proposal").hidden, status: document.querySelector(".local-recall .recall-status").textContent})');
+      if (state.ready) return true;
+      const status = state.status;
       if (!status.startsWith("Generating")) throw new Error(status);
     }, 40000);
     const durationMs = Date.now() - started;
@@ -657,16 +657,18 @@ try {
       ),
       "",
     );
-    assert.equal(
+    if (!expressionLearning) assert.equal(
       await zen.evaluate(
         'document.querySelector(".recall-source-answer").textContent',
       ),
       passage,
     );
+    const expectedAnswer = expressionLearning ? await zen.evaluate('document.querySelector(".recall-draft-answer").value') : passage;
+    if (expressionLearning) assert.match(await zen.evaluate('document.querySelector(".recall-expression-source").textContent'), /এই কাজটি/);
     await zen.evaluate(`${button("Accept draft")}.click()`);
     await until(() =>
       zen.evaluate(
-        'document.querySelector(".local-recall [role=status]").textContent.startsWith("Accepted")',
+        'document.querySelector(".local-recall .recall-status").textContent.startsWith("Accepted")',
       ),
     );
     assert.equal(
@@ -684,10 +686,15 @@ try {
     });
     assert.equal(saved.anchor.exact, passage);
     assert.equal(saved.note, "Keep my note");
-    assert.equal(saved.review.answer, passage);
+    assert.equal(saved.review.answer, expectedAnswer);
     assert.equal(saved.review.enabled, false);
-    assert.match(saved.review.question, /\[blank\]/);
-    if (shortContext) {
+    if (!expressionLearning) assert.match(saved.review.question, /\[blank\]/);
+    if (expressionLearning) {
+      assert.match(saved.review.generated.model, /expression-v1$/);
+      assert.equal(saved.context.after, context.after);
+      assert.match(saved.review.answer, /cake/);
+    }
+    if (shortContext && !expressionLearning) {
       assert.match(saved.review.question, /He was trying to provoke me/);
       assert.doesNotMatch(saved.review.question, /[\p{Script=Bengali}]/u);
       assert.equal(saved.context.after, context.after);

@@ -41,7 +41,9 @@ for (const file of await readdir(extension))
     );
   }
 const shortContext = process.argv.includes("--short-context");
-const passage = shortContext
+const modelSwitching = process.argv.includes("--models");
+const expressionLearning = process.argv.includes("--expression");
+const passage = expressionLearning ? "a piece of cake" : shortContext
   ? "needle or take a jab at"
   : "A rollback cancels every pending change in an interrupted transaction. It must not leave half of the update saved.";
 const context = {
@@ -53,6 +55,7 @@ const context = {
   status: "complete",
   truncated: [],
 };
+if (expressionLearning) context.after = "This task is very easy to do. এই কাজটি খুব সহজ।";
 const server = createServer((req, res) => {
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.end(`<!doctype html><title>Recall acceptance</title><p>${passage}</p>`);
@@ -202,6 +205,9 @@ try {
     `--chromium-id=${extensionId}`,
   ]);
   console.log(stdout.trim());
+  if (modelSwitching) {
+    await promisify(execFile)(setup, ["--install-recall", "--model=qwen2.5-0.5b-q8", `--support-root=${support}`, `--assets-root=${assets}`, `--chromium-id=${extensionId}`]);
+  }
   // Chromium reads NativeMessagingHosts beneath this disposable user-data dir.
   const hosts = join(profile, "NativeMessagingHosts");
   await mkdir(hosts, { recursive: true });
@@ -248,6 +254,7 @@ try {
     url,
     title: "Recall acceptance",
     createdAt: Date.now(),
+    ...(expressionLearning ? { context } : {}),
     review: {
       enabled: false,
       enabledAt: Date.now(),
@@ -293,7 +300,7 @@ try {
   await until(async () => {
     const status = await evaluate(
       panel,
-      'document.querySelector(".local-recall [role=status]").textContent',
+      'document.querySelector(".local-recall .recall-status").textContent',
     );
     if (status.startsWith("Ready.")) return true;
     if (
@@ -304,12 +311,12 @@ try {
     )
       throw new Error(status);
   });
-  if (shortContext) {
+  if (shortContext && !expressionLearning) {
     await click("Generate recall draft");
     await until(() =>
       evaluate(
         panel,
-        'document.querySelector(".local-recall [role=status]").textContent.includes("saved English before/after context")',
+        'document.querySelector(".local-recall .recall-status").textContent.includes("saved English before/after context")',
       ),
     );
     assert.deepEqual(
@@ -348,22 +355,37 @@ try {
       ),
     );
   }
+  if (expressionLearning) {
+    await evaluate(panel, `(()=>{const select=document.querySelector('[aria-label="Exercise"]'); select.value='meaning';select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  }
+  if (modelSwitching) {
+    await click("Refresh models");
+    await until(() => evaluate(panel, `!![...document.querySelector('[aria-label="Local recall model"]').options].find(o=>o.value==='qwen2.5-0.5b-q8')`));
+    await evaluate(panel, `(()=>{ const select=document.querySelector('[aria-label="Local recall model"]');select.value='qwen2.5-0.5b-q8';select.dispatchEvent(new Event('change')); })()`);
+    await until(() => evaluate(panel, `(async()=> (await chrome.storage.local.get('glint-local-recall-model-v1'))['glint-local-recall-model-v1']==='qwen2.5-0.5b-q8')()`));
+  }
+  let expectedModel = modelSwitching ? "Qwen2.5-0.5B-Instruct Q8_0 / source-gap-v2" : "Qwen3-0.6B Q8_0 / source-gap-v2";
+  if (expressionLearning) expectedModel = expectedModel.replace('source-gap-v2','expression-v1');
+  let secondModelRefused = false;
   const started = Date.now();
   await click("Generate recall draft");
   await until(async () => {
-    if (
-      await evaluate(
-        panel,
-        '!document.querySelector(".recall-proposal").hidden',
-      )
-    )
-      return true;
-    const status = await evaluate(
-      panel,
-      'document.querySelector(".local-recall [role=status]").textContent',
-    );
+    const state = await evaluate(panel, '({ready: !document.querySelector(".recall-proposal").hidden, status: document.querySelector(".local-recall .recall-status").textContent})');
+    if (state.ready) return true;
+    const status = state.status;
+    if (modelSwitching && status.includes("could not find a useful recall phrase")) { secondModelRefused = true; return true; }
     if (!status.startsWith("Generating")) throw new Error(status);
   });
+  if (secondModelRefused) {
+    assert.deepEqual(await evaluate(panel, '[...document.querySelectorAll(".review-editor > label textarea")].map(t=>t.value)'), ["Existing question", "Existing answer"]);
+    await screenshots("qwen25-refusal");
+    console.log("Qwen2.5 completed but declined this exercise; manual fields preserved. Testing the switch back to Qwen3.");
+    await evaluate(panel, `(()=>{ const select=document.querySelector('[aria-label="Local recall model"]');select.value='qwen3-0.6b-q8';select.dispatchEvent(new Event('change')); })()`);
+    await until(() => evaluate(panel, `(async()=> (await chrome.storage.local.get('glint-local-recall-model-v1'))['glint-local-recall-model-v1']==='qwen3-0.6b-q8')()`));
+    await click("Generate recall draft");
+    await until(() => evaluate(panel, '!document.querySelector(".recall-proposal").hidden'));
+    expectedModel = "Qwen3-0.6B Q8_0 / source-gap-v2";
+  }
   const duration = Date.now() - started;
   assert.deepEqual(
     await evaluate(
@@ -372,7 +394,7 @@ try {
     ),
     ["Existing question", "Existing answer"],
   );
-  assert.equal(
+  if (!expressionLearning) assert.equal(
     await evaluate(
       panel,
       'document.querySelector(".recall-source-answer").textContent',
@@ -383,12 +405,20 @@ try {
     panel,
     'document.querySelector(".recall-proposal textarea").value',
   );
-  assert.match(question, /\[blank\]/);
-  if (shortContext) {
+  if (!expressionLearning) assert.match(question, /\[blank\]/);
+  if (expressionLearning) {
+    assert.ok(question.trim());
+    assert.match(await evaluate(panel, 'document.querySelector(".recall-expression-source").textContent'), /এই কাজটি/);
+    assert.match(await evaluate(panel, 'document.querySelector(".recall-draft-answer").value'), /cake/);
+    await evaluate(panel, 'document.querySelector(".recall-advanced").open=true;document.querySelector(".recall-expression-source").open=true');
+    assert.equal(await evaluate(panel, '(()=>{const select=document.querySelector(".recall-task-settings select");return select.getBoundingClientRect().width>=select.parentElement.getBoundingClientRect().width-2;})()'), true);
+  }
+  if (shortContext && !expressionLearning) {
     assert.match(question, /He was trying to provoke me/);
     assert.doesNotMatch(question, /[\p{Script=Bengali}]/u);
   }
   await screenshots("preview");
+  const expectedAnswer = expressionLearning ? await evaluate(panel, 'document.querySelector(".recall-draft-answer").value') : passage;
   await evaluate(
     panel,
     'document.querySelector(".recall-proposal textarea").value += "\\nTry recalling before revealing."',
@@ -397,7 +427,7 @@ try {
   await until(() =>
     evaluate(
       panel,
-      'document.querySelector(".local-recall [role=status]").textContent.startsWith("Accepted")',
+      'document.querySelector(".local-recall .recall-status").textContent.startsWith("Accepted")',
     ),
   );
   const key = `annotations:${row.conversation}`;
@@ -419,16 +449,30 @@ try {
   const accepted = await saved();
   assert.equal(accepted.anchor.exact, passage);
   assert.equal(accepted.note, "Keep this note");
-  assert.equal(accepted.review.answer, passage);
+  assert.equal(accepted.review.answer, expectedAnswer);
   assert.equal(accepted.review.enabled, false);
   assert.equal(
     accepted.review.question,
     question + "\nTry recalling before revealing.",
   );
   assert.match(accepted.review.generated.sourceRevision, /^[a-f0-9]{64}$/);
+  if (modelSwitching || expressionLearning) assert.equal(accepted.review.generated.model, expectedModel);
   await until(() => evaluate(source, '!!CSS.highlights.get("ph-green")?.size'));
   // Check the new section in both themes and at a narrow popup width.
   await screenshots("saved");
+  if (modelSwitching) {
+    await evaluate(panel, `(()=>{ const select=document.querySelector('[aria-label="Local recall model"]');select.value='qwen3-0.6b-q8';select.dispatchEvent(new Event('change')); })()`);
+    await until(() => evaluate(panel, `(async()=> (await chrome.storage.local.get('glint-local-recall-model-v1'))['glint-local-recall-model-v1']==='qwen3-0.6b-q8')()`));
+    await click("Generate recall draft");
+    await until(() => evaluate(panel, `!document.querySelector('.recall-proposal').hidden && document.querySelector('.recall-status').textContent.includes('Qwen3-0.6B')`));
+    assert.equal((await saved()).review.generated.model, accepted.review.generated.model);
+    await click("Discard draft");
+    await promisify(execFile)(setup,["--delete-model","--model=qwen2.5-0.5b-q8",`--support-root=${support}`]);
+    await click("Refresh models");
+    await until(() => evaluate(panel, `![...document.querySelector('[aria-label="Local recall model"]').options].find(o=>o.value==='qwen2.5-0.5b-q8')`));
+    assert.equal((await saved()).review.generated.model, accepted.review.generated.model);
+    console.log("PASS: two actual models, switching, exact model provenance, deletion and saved-card preservation.");
+  }
   await click("Disable local recall");
   assert.equal((await saved()).review.question, accepted.review.question);
   // Manual review still works after disabling the model.
@@ -437,10 +481,44 @@ try {
     'document.querySelector(".review-toggle input").click(); document.querySelector(".save-note").click()',
   );
   await until(async () => (await saved()).review.enabled);
+  if (expressionLearning) {
+    const pairedText = "What remains to be done?= আর কী কী করা বাকি?get a feature working=feature-টাকে কার্যকরভাবে চালু করাa lightweight model= কম resource ব্যবহার করা ছোট model";
+    await evaluate(source, `(()=>{const p=document.createElement('p');p.textContent=${JSON.stringify(pairedText)};document.body.append(p)})()`);
+    const pairedRow = {...row,id:"paired-recall-smoke",anchor:{...row.anchor,exact:pairedText,end:pairedText.length},
+      context:{...context,heading:"Expression bank",before:"The main issues are grammar, sentence fragments, and lexical retrieval.",after:"manage to do something= শেষ পর্যন্ত কোনো কাজ করতে সক্ষম হওয়া"}};
+    assert.equal((await send({type:"save",conversation:row.conversation,annotation:pairedRow})).ok,true);
+    await until(()=>evaluate(panel,`(()=>{globalThis.pairCard=[...document.querySelectorAll('.highlight-card')].find(card=>card.querySelector('.quote').textContent===${JSON.stringify(pairedText)});return !!pairCard})()`));
+    await evaluate(panel,"pairCard.querySelector('.editor').open=true");
+    await until(()=>evaluate(panel,"!!pairCard.querySelector('.local-recall') && !pairCard.querySelector('.local-recall button').disabled"));
+    const pairClick=text=>evaluate(panel,`[...pairCard.querySelectorAll('.local-recall button')].find(button=>button.textContent===${JSON.stringify(text)}).click()`);
+    await pairClick("Enable local recall");
+    await until(()=>evaluate(panel,"pairCard.querySelector('.recall-status').textContent.startsWith('Ready.')"));
+    await evaluate(panel,"(()=>{const select=pairCard.querySelector('[aria-label=\"Exercise\"]');select.value='expression';select.dispatchEvent(new Event('change',{bubbles:true}))})()");
+    assert.deepEqual(await evaluate(panel,"[...pairCard.querySelector('[aria-label=\"Expression to practise\"]').options].map(option=>option.textContent)"),["What remains to be done?","get a feature working","a lightweight model"]);
+    await evaluate(panel,"(()=>{const select=pairCard.querySelector('[aria-label=\"Expression to practise\"]');select.selectedIndex=1;select.dispatchEvent(new Event('change',{bubbles:true}))})()");
+    await pairClick("Generate recall draft");
+    await until(()=>evaluate(panel,"!pairCard.querySelector('.recall-proposal').hidden"));
+    assert.match(await evaluate(panel,"pairCard.querySelector('[aria-label=\"Proposed recall question\"]').value"),/feature-টাকে কার্যকরভাবে চালু করা/);
+    assert.equal(await evaluate(panel,"pairCard.querySelector('[aria-label=\"Proposed recall answer\"]').value"),"get a feature working");
+    assert.match(await evaluate(panel,"pairCard.querySelector('.recall-status').textContent"),/No model used/);
+    await pairClick("Accept draft");
+    await until(()=>evaluate(panel,"pairCard.querySelector('.recall-status').textContent.startsWith('Accepted')"));
+    await evaluate(panel,"pairCard.querySelector('.save-note').click()");
+    const pairedSaved=()=>evaluate(panel,`(async()=> (await chrome.storage.local.get(${JSON.stringify(key)}))[${JSON.stringify(key)}].find(row=>row.id==='paired-recall-smoke'))()`);
+    await until(async()=> (await pairedSaved()).review.answer==="get a feature working");
+    assert.equal((await pairedSaved()).review.generated,undefined);
+    assert.equal((await pairedSaved()).review.enabled,false);
+    assert.equal((await pairedSaved()).anchor.exact,pairedText);
+    await evaluate(panel,"pairCard.querySelector('.local-recall').open=true;pairCard.querySelector('[aria-label=\"Exercise\"]').value='expression';pairCard.querySelector('[aria-label=\"Exercise\"]').dispatchEvent(new Event('change',{bubbles:true}))");
+    await until(()=>evaluate(panel,"!pairCard.querySelector('[aria-label=\"Expression to practise\"]').parentElement.parentElement.hidden"));
+    await screenshots("paired-recall");
+    console.log("PASS: complete paired-expression chooser, exact Bengali cue/English answer, source preservation and no AI provenance.");
+  }
   console.log(
     JSON.stringify(
       {
         durationMs: duration,
+        ...(modelSwitching ? { secondModelRefused } : {}),
         question,
         savedReview: (await saved()).review,
         coreHighlightRegistry: true,
@@ -456,6 +534,7 @@ try {
       {
         browser: (await command("Browser.getVersion")).product,
         durationMs: duration,
+        ...(modelSwitching ? { secondModelRefused } : {}),
         question,
         accepted,
       },

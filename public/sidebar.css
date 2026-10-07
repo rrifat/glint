@@ -1027,6 +1027,20 @@ button.archive-highlight {
     gap: 8px;
     padding: 0 12px 12px;
 }
+.recall-model-picker {
+  flex: 1 0 100%;
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.recall-model-picker .review-field { min-width: 0; }
+.recall-model-picker select { width: 100%; min-width: 0; max-width: none; }
+.recall-model-picker p { margin: 0; }
+.recall-model-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.recall-model-actions a { overflow-wrap: anywhere; }
 .local-recall-body > p,
 .recall-proposal {
     flex: 1 1 100%;
@@ -1141,3 +1155,12 @@ button.delete-highlight:hover {
     font-weight: 500;
     background: var(--surface);
 }
+.recall-task-settings{flex:1 0 100%;min-width:0;display:grid;gap:10px;padding:12px;border:1px solid var(--line);border-radius:10px}
+.recall-task-settings .review-field{display:grid;gap:6px;margin:0}
+.recall-task-settings select,.recall-task-settings textarea{width:100%;min-width:0;max-width:none}
+.recall-expression-settings{display:grid;gap:10px}
+.recall-expression-settings[hidden]{display:none}
+.recall-advanced>summary{padding:8px 0}
+.recall-advanced[open]>.review-field{margin-top:10px}
+.recall-advanced button{margin-top:10px}
+.recall-expression-source p{white-space:pre-wrap;overflow-wrap:anywhere}

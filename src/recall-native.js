@@ -43,7 +43,11 @@ export function nativeRecall(
         done(new Error(result.error || "Could not generate local recall."));
         return;
       }
-      if (result.protocol !== 1 || result.taskVersion !== 1) {
+      if (
+        result.protocol !== 1 ||
+        result.taskVersion !==
+          (message.type === "generate" ? message.taskVersion : 1)
+      ) {
         done(new Error("Update local recall using Glint for Mac."));
         return;
       }

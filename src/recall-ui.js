@@ -1,16 +1,27 @@
 import { browser } from "./browser.js";
 import { element } from "./sidebar-ui.js";
 import { requireBackgroundFeature } from "./background-features.js";
+import { makeRecallModelPicker } from "./recall-model-ui.js";
+import { makeRecallSettings } from "./recall-settings-ui.js";
+import {
+  expressionProposal,
+  expressionModel,
+  expressionPairs,
+  focusExpression,
+  pairedRecallProposal,
+} from "./recall-expression.js";
 import { nativeRecall } from "./recall-native.js";
 import {
   RECALL_ENABLED_KEY,
   RECALL_MODEL,
+  RECALL_MODEL_KEY,
+  RECALL_MODELS,
   recallProposal,
 } from "./recall-proposals.js";
 
 export function makeRecallControls({ row, fields, accept }) {
   const node = element("details", { className: "local-recall" });
-  const summary = element("summary", { text: "Local recall · English" });
+  const summary = element("summary", { text: "Local recall" });
   const body = element("div", { className: "local-recall-body" });
   const toggle = element("button", { text: "Enable local recall" });
   toggle.disabled = true;
@@ -19,7 +30,7 @@ export function makeRecallControls({ row, fields, accept }) {
   const cancel = element("button", { text: "Cancel generation" });
   cancel.hidden = true;
   const status = element("p", {
-    className: "muted",
+    className: "muted recall-status",
     attrs: { role: "status" },
   });
   const proposal = element("div", { className: "recall-proposal" });
@@ -32,6 +43,32 @@ export function makeRecallControls({ row, fields, accept }) {
     },
   });
   const answer = element("p", { className: "recall-source-answer" });
+  const draftAnswer = element("textarea", {
+    className: "recall-draft-answer",
+    attrs: {
+      "aria-label": "Proposed recall answer",
+      rows: "4",
+      maxlength: "2000",
+    },
+  });
+  const draftAnswerLabel = element("label", {
+    className: "review-field",
+    text: "Proposed answer · editable",
+  });
+  draftAnswerLabel.append(draftAnswer);
+  draftAnswerLabel.hidden = true;
+  const answerHeading = element("strong", {
+    text: "Answer · original passage",
+  });
+  const sourcePreview = element("details", {
+    className: "recall-expression-source",
+  });
+  sourcePreview.append(
+    element("summary", { text: "Source used for this draft" }),
+  );
+  const sourceText = element("p", { className: "recall-source-answer" });
+  sourcePreview.append(sourceText);
+  sourcePreview.hidden = true;
   const acceptButton = element("button", {
     text: "Accept draft",
     className: "primary",
@@ -44,8 +81,10 @@ export function makeRecallControls({ row, fields, accept }) {
   questionLabel.append(question);
   proposal.append(
     questionLabel,
-    element("strong", { text: "Answer · original passage" }),
+    answerHeading,
     answer,
+    draftAnswerLabel,
+    sourcePreview,
     element("p", {
       className: "muted",
       text: "Check that this exercise is useful before accepting it. Accept fills your review fields; Save changes keeps it.",
@@ -56,7 +95,7 @@ export function makeRecallControls({ row, fields, accept }) {
   body.append(
     element("p", {
       className: "muted",
-      text: "Create a fill-in-the-blank exercise from your saved passage. Short highlights use saved English before/after context when available. Total input is limited to 1,200 characters. The model runs on this Mac while you request a draft.",
+      text: "Choose an exercise from your saved highlight. Expression learning can use saved English/Bengali context and draft meanings or examples. Original highlights stay unchanged. Generation runs on this Mac only when requested.",
     }),
     toggle,
     generate,
@@ -64,6 +103,62 @@ export function makeRecallControls({ row, fields, accept }) {
     status,
     proposal,
   );
+  const models = makeRecallModelPicker({
+    onChange: () => clear("Model changed. Generate a new draft when ready."),
+  });
+  const settings = makeRecallSettings(() => {
+    clear("Response settings changed. Generate a new draft.");
+    render();
+  });
+  const targets = element("select", {
+    attrs: { "aria-label": "Expression to practise" },
+  });
+  const targetLabel = element("label", {
+    className: "review-field",
+    text: "Expression to practise",
+  });
+  targetLabel.append(targets);
+  const targetHelp = element("p", { className: "muted" });
+  const targetSection = element("div", { className: "recall-task-settings" });
+  targetSection.append(targetLabel, targetHelp);
+  targetSection.hidden = true;
+  let targetQuote;
+  const refreshTargets = () => {
+    const quote = row().anchor.exact;
+    if (quote !== targetQuote) {
+      const previous = targets.value;
+      targets.replaceChildren(
+        ...expressionPairs(quote).map((pair) =>
+          element("option", {
+            text: pair.expression,
+            attrs: { value: pair.id },
+          }),
+        ),
+      );
+      if ([...targets.options].some((option) => option.value === previous))
+        targets.value = previous;
+      targetQuote = quote;
+    }
+    const preferences = settings.read();
+    targetSection.hidden =
+      !enabled || preferences.mode !== "expression" || !targets.options.length;
+    const sourceBased =
+      !targetSection.hidden &&
+      preferences.options?.exercise === "expression" &&
+      preferences.options?.detail === "brief";
+    models.node.hidden = !enabled || sourceBased;
+    models.manage.hidden = sourceBased;
+    targetHelp.textContent = sourceBased
+      ? "Uses this expression's saved Bengali meaning as the recall cue. No model is used for this draft."
+      : "Uses only this complete expression and its paired meaning for AI drafting. Questions are built by Glint; check AI meanings and examples.";
+  };
+  targets.addEventListener("change", () =>
+    clear("Expression changed. Generate a new draft."),
+  );
+  body.insertBefore(models.manage, generate);
+  body.insertBefore(models.node, generate);
+  body.insertBefore(settings.node, generate);
+  body.insertBefore(targetSection, generate);
   node.append(summary, body);
   let enabled = false,
     supported = false,
@@ -88,22 +183,32 @@ export function makeRecallControls({ row, fields, accept }) {
     proposal.hidden = true;
     question.value = "";
     answer.textContent = "";
+    draftAnswer.value = "";
+    sourceText.textContent = "";
     generate.textContent = "Generate recall draft";
     status.textContent = message;
+    refreshTargets();
   };
   const render = () => {
     toggle.textContent = enabled
       ? "Disable local recall"
       : "Enable local recall";
     generate.hidden = !enabled;
+    models.node.hidden = !enabled;
+    settings.node.hidden = !enabled;
     toggle.disabled = !supported;
+    refreshTargets();
   };
   const source = async () => {
     await requireBackgroundFeature("localRecall");
+    const preferences = settings.read();
+    if (preferences.mode === "expression")
+      await requireBackgroundFeature("expressionRecall");
     const result = await browser.runtime.sendMessage({
       type: "recall-source",
       conversation: row().conversation,
       id: row().id,
+      ...preferences,
     });
     if (!result?.ok)
       throw new Error(result?.error || "Could not read the saved passage.");
@@ -140,6 +245,7 @@ export function makeRecallControls({ row, fields, accept }) {
             "Optional setup downloads about 651 MB. Open the updated Glint for Mac and choose Set up English recall first.",
           );
         render();
+        if (enabled) void models.load();
       })
       .catch((error) => {
         status.textContent = error.message;
@@ -175,6 +281,8 @@ export function makeRecallControls({ row, fields, accept }) {
       status.textContent = error.message;
     }
     render();
+    if (enabled) void models.load();
+    else models.stop();
   });
   generate.addEventListener("click", async () => {
     clear();
@@ -200,27 +308,82 @@ export function makeRecallControls({ row, fields, accept }) {
       if (!stored[RECALL_ENABLED_KEY] || !enabled)
         throw new Error("Enable local recall first.");
       const captured = await source();
+      const focused =
+        captured.taskVersion === 2 && targets.options.length
+          ? focusExpression(captured, targets.value)
+          : captured;
+      const fromPair =
+        captured.taskVersion === 2 &&
+        focused.savedMeaning &&
+        captured.options.exercise === "expression" &&
+        captured.options.detail === "brief";
+      captured.fromPair = !!fromPair;
+      const chosenModel = fromPair ? null : await models.id();
+      captured.modelPreference = chosenModel;
       if (token !== version || signal.aborted) return;
-      status.textContent =
-        "Generating on this Mac… Loading the local model. You can cancel.";
-      const result = await nativeRecall(
-        browser,
-        {
-          type: "generate",
-          taskVersion: captured.taskVersion,
-          passage: captured.passage,
-          candidates: captured.candidates,
-        },
-        { signal },
-      );
+      if (captured.taskVersion === 2 && !fromPair) {
+        const capabilities = await nativeRecall(
+          browser,
+          { type: "status", ...(chosenModel ? { modelId: chosenModel } : {}) },
+          { signal, timeout: 5000 },
+        );
+        if (capabilities.expressionRecall !== 1)
+          throw new Error(
+            "Update Glint for Mac and repair a model to enable expression learning. Existing fill-in-the-blank recall remains available.",
+          );
+      }
       if (token !== version || signal.aborted) return;
+      status.textContent = fromPair
+        ? "Building recall from the saved expression and meaning…"
+        : "Generating on this Mac… Loading the local model. You can cancel.";
+      const result = fromPair
+        ? null
+        : await nativeRecall(
+            browser,
+            {
+              type: "generate",
+              taskVersion: captured.taskVersion,
+              ...(captured.taskVersion === 2
+                ? {
+                    quote: focused.quote,
+                    context: focused.context,
+                    options: captured.options,
+                  }
+                : {
+                    passage: captured.passage,
+                    candidates: captured.candidates,
+                  }),
+              ...(chosenModel ? { modelId: chosenModel } : {}),
+            },
+            { signal },
+          );
+      if (token !== version || signal.aborted) return;
+      const resultID = result?.modelId || "qwen3-0.6b-q8";
+      const expectedModel =
+        Object.hasOwn(RECALL_MODELS, resultID) &&
+        (captured.taskVersion === 2
+          ? expressionModel(RECALL_MODELS[resultID].reviewModel)
+          : RECALL_MODELS[resultID].reviewModel);
+      if (
+        !fromPair &&
+        (!expectedModel ||
+          (chosenModel && resultID !== chosenModel) ||
+          (captured.taskVersion === 2 &&
+            result.reviewModel !== expectedModel) ||
+          (result.reviewModel && result.reviewModel !== expectedModel))
+      )
+        throw new Error(
+          "The helper did not use the selected model. Update Glint for Mac, refresh models and try again.",
+        );
+      captured.generatedModel = expectedModel;
       status.textContent =
         "Generating on this Mac… Checking that the saved passage is unchanged.";
       const fresh = await source();
       if (token !== version || signal.aborted || !node.isConnected) return;
       if (
         fresh.revision !== captured.revision ||
-        fresh.reviewRevision !== captured.reviewRevision
+        fresh.reviewRevision !== captured.reviewRevision ||
+        (!fromPair && (await models.id()) !== captured.modelPreference)
       )
         throw new Error(
           "The saved highlight or review material changed. Generate a new draft.",
@@ -229,18 +392,29 @@ export function makeRecallControls({ row, fields, accept }) {
         throw new Error(
           "Your recall fields changed during generation. They have been preserved. Generate again when ready.",
         );
-      const draft = recallProposal(captured, result.choice);
+      const draft = fromPair
+        ? pairedRecallProposal(focused)
+        : captured.taskVersion === 2
+          ? expressionProposal(focused, result.draft)
+          : recallProposal(captured, result.choice);
       if (!draft)
         throw new Error(
-          "The model could not find a useful recall phrase. Write a question manually or try again.",
+          `${RECALL_MODELS[resultID].name} could not find a useful ${captured.taskVersion === 2 ? "expression-learning draft" : "recall phrase"}. Write a question manually or try another model.`,
         );
       snapshot = captured;
       question.value = draft.question;
       answer.textContent = draft.answer;
+      draftAnswer.value = draft.answer;
+      draftAnswerLabel.hidden = captured.taskVersion !== 2;
+      answer.hidden = answerHeading.hidden = captured.taskVersion === 2;
+      sourcePreview.hidden = captured.taskVersion !== 2;
+      if (captured.taskVersion === 2)
+        sourceText.textContent = `Original highlight: ${captured.quote}\n\nBefore used: ${focused.context.before}\n\nAfter used: ${focused.context.after}\n\nSelected expression: ${draft.expression}\n\n${fromPair ? "Saved meaning" : "AI draft meaning"}: ${draft.meaning}${draft.example ? `\n\nAI draft example: ${draft.example}` : ""}`;
       proposal.hidden = false;
       generate.textContent = "Regenerate draft";
-      status.textContent =
-        "Draft ready. Your existing review fields are unchanged.";
+      status.textContent = fromPair
+        ? "Draft ready · from the saved English/Bengali pair. No model used. Your existing review fields are unchanged."
+        : `Draft ready · ${RECALL_MODELS[resultID].name}. Question built by Glint; check the AI meaning and example. Your existing review fields are unchanged.`;
     } catch (error) {
       if (token === version) status.textContent = error.message;
     } finally {
@@ -282,21 +456,36 @@ export function makeRecallControls({ row, fields, accept }) {
       if (
         fresh.revision !== captured.revision ||
         fresh.reviewRevision !== captured.reviewRevision ||
-        fields() !== originalFields
+        fields() !== originalFields ||
+        (!captured.fromPair && (await models.id()) !== captured.modelPreference)
       )
         throw new Error(
           "The saved material or your review fields changed. Your current edits are preserved; generate a new draft.",
         );
       if (!question.value.trim())
         throw new Error("Enter a question before accepting this draft.");
+      if (captured.taskVersion === 2 && !draftAnswer.value.trim())
+        throw new Error("Enter an answer before accepting this draft.");
+      if (
+        question.value.length > 2000 ||
+        (captured.taskVersion === 2 && draftAnswer.value.length > 2000)
+      )
+        throw new Error(
+          "Keep the proposed question and answer within 2,000 characters each.",
+        );
       accept({
         question: question.value,
-        answer: captured.quote ?? captured.passage,
-        generated: {
-          model: RECALL_MODEL,
-          sourceRevision: captured.revision,
-          generatedAt: Date.now(),
-        },
+        answer:
+          captured.taskVersion === 2
+            ? draftAnswer.value
+            : (captured.quote ?? captured.passage),
+        generated: captured.fromPair
+          ? undefined
+          : {
+              model: captured.generatedModel || RECALL_MODEL,
+              sourceRevision: captured.revision,
+              generatedAt: Date.now(),
+            },
       });
       clear();
       status.textContent =
@@ -308,9 +497,14 @@ export function makeRecallControls({ row, fields, accept }) {
     }
   });
   const onStorage = (changes, area) => {
+    if (area === "local" && changes[RECALL_MODEL_KEY])
+      clear("Model choice changed. Generate a new draft.");
     if (area === "local" && changes[RECALL_ENABLED_KEY]) {
       enabled = !!changes[RECALL_ENABLED_KEY].newValue && supported;
-      if (!enabled) clear();
+      if (!enabled) {
+        clear();
+        models.stop();
+      }
       render();
     }
   };
@@ -319,6 +513,7 @@ export function makeRecallControls({ row, fields, accept }) {
     node,
     clear,
     dispose() {
+      models.dispose();
       clear();
       browser.storage?.onChanged?.removeListener?.(onStorage);
     },

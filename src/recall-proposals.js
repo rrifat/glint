@@ -1,9 +1,29 @@
 import task from "../config/recall-task.json" with { type: "json" };
+import {
+  expressionContext,
+  expressionModel,
+  isExpressionModel,
+} from "./recall-expression.js";
 
 export const RECALL_ENABLED_KEY = "glint-local-recall-enabled-v1";
 export const RECALL_HOST = "com.glint.recall";
 export const LEGACY_RECALL_MODEL = "Qwen3-0.6B Q8_0 / source-gap-v1";
 export const RECALL_MODEL = "Qwen3-0.6B Q8_0 / source-gap-v2";
+export const RECALL_MODEL_KEY = "glint-local-recall-model-v1";
+export const RECALL_MODELS = {
+  "qwen3-0.6b-q8": { name: "Qwen3-0.6B · Q8_0", reviewModel: RECALL_MODEL },
+  "qwen2.5-0.5b-q8": {
+    name: "Qwen2.5-0.5B-Instruct · Q8_0",
+    reviewModel: "Qwen2.5-0.5B-Instruct Q8_0 / source-gap-v2",
+  },
+};
+export const isRecallModel = (model) =>
+  model === LEGACY_RECALL_MODEL ||
+  Object.values(RECALL_MODELS).some(
+    (value) =>
+      value.reviewModel === model ||
+      expressionModel(value.reviewModel) === model,
+  );
 const wordPattern = /[\p{Script=Latin}\p{N}][\p{Script=Latin}\p{N}\p{M}’'-]*/gu;
 const wordCount = (text) => [...text.matchAll(wordPattern)].length;
 
@@ -51,7 +71,7 @@ export function recallContext(quote, context) {
 }
 export async function recallSourceRevision(row, model = RECALL_MODEL) {
   const fields = [
-    model === LEGACY_RECALL_MODEL ? 1 : 2,
+    isExpressionModel(model) ? 3 : model === LEGACY_RECALL_MODEL ? 1 : 2,
     row.conversation,
     row.id,
     row.anchor.exact,
@@ -60,7 +80,11 @@ export async function recallSourceRevision(row, model = RECALL_MODEL) {
     row.source ?? null,
   ];
   if (model !== LEGACY_RECALL_MODEL)
-    fields.push(recallContext(row.anchor.exact, row.context));
+    fields.push(
+      isExpressionModel(model)
+        ? expressionContext(row.anchor.exact, row.context)
+        : recallContext(row.anchor.exact, row.context),
+    );
   const bytes = new TextEncoder().encode(JSON.stringify(fields));
   const hash = await crypto.subtle.digest("SHA-256", bytes);
   return Array.from(new Uint8Array(hash), (b) =>

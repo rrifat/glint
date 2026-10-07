@@ -19,15 +19,28 @@ struct RecallAssets: Decodable {
         case revision, modelBytes, modelSha256, modelURL, runtimes
     }
 }
+final class RecallSetupControl {
+    private let lock = NSLock()
+    private var stopped = false
+    private var task: URLSessionTask?
+    func cancel() { lock.lock(); stopped = true; task?.cancel(); lock.unlock() }
+    func register(_ value: URLSessionTask) { lock.lock(); task = value; if stopped { value.cancel() }; lock.unlock() }
+    func check() throws {
+        lock.lock(); let cancelled = stopped; lock.unlock()
+        if cancelled { throw SetupError(message: "Model download cancelled. Existing models are unchanged.") }
+    }
+}
 final class RecallDownload: NSObject, URLSessionDownloadDelegate {
     let destination: URL, expected: Int64, progress: (String) -> Void
     let complete = DispatchSemaphore(value: 0)
     var failure: Error?
     var lastPercent = -1
-    init(destination: URL, expected: Int64, progress: @escaping (String) -> Void) {
+    let control: RecallSetupControl?
+    init(destination: URL, expected: Int64, progress: @escaping (String) -> Void, control: RecallSetupControl? = nil) {
         self.destination = destination
         self.expected = expected
         self.progress = progress
+        self.control = control
     }
     func urlSession(
         _ session: URLSession, downloadTask: URLSessionDownloadTask,
@@ -66,10 +79,13 @@ final class RecallDownload: NSObject, URLSessionDownloadDelegate {
         configuration.timeoutIntervalForResource = 600
         let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        session.downloadTask(with: url).resume()
+        try control?.check()
+        let task = session.downloadTask(with: url)
+        control?.register(task); task.resume()
         guard complete.wait(timeout: .now() + 610) == .success else {
             throw SetupError(message: "The download timed out. Run Set up English recall again.")
         }
+        try control?.check()
         if let error = failure { throw error }
     }
 }
@@ -171,147 +187,180 @@ extension GlintInstaller {
             throw SetupError(message: "A local recall file failed its checksum. Run setup again.")
         }
     }
+    func recallStore() throws -> RecallModels {
+        try RecallModels(root: support.appendingPathComponent("GlintRecall"), catalogueURL: resources.appendingPathComponent("recall-models.json"))
+    }
+    func recallModelList() throws -> [String: Any] {
+        let store = try recallStore()
+        return ["models": store.rows(), "selectedModel": try store.selectedID() as Any? ?? NSNull()]
+    }
+    func selectRecallModel(_ id: String) throws -> String {
+        let store = try recallStore()
+        return try store.withLock {
+            try store.select(id)
+            return "Default model: \(try store.model(id).name). Browser model overrides are unchanged."
+        }
+    }
+    // All replacement targets are preflighted and rolled back if a later write
+    // fails. No shared database, browser data or unrelated model file is touched.
+    func commitRecall(_ changes: [(URL?, URL)], staging: URL, store: RecallModels) throws {
+        var applied: [(URL, URL?)] = []
+        for (source, destination) in changes {
+            try store.rejectLinks(destination)
+            if let attributes = try? fm.attributesOfItem(atPath: destination.path), let type = attributes[.type] as? FileAttributeType {
+                let expected = source.flatMap { try? fm.attributesOfItem(atPath: $0.path)[.type] as? FileAttributeType } ?? .typeRegular
+                guard type == expected else { throw SetupError(message: "An existing model setup path needs review: \(destination.lastPathComponent). No files changed.") }
+            }
+        }
+        do {
+            for (source, destination) in changes {
+                try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                var backup: URL?
+                if fm.fileExists(atPath: destination.path) {
+                    backup = staging.appendingPathComponent("backup-\(UUID().uuidString)")
+                    try fm.moveItem(at: destination, to: backup!)
+                }
+                applied.append((destination, backup))
+                if let source = source { try fm.moveItem(at: source, to: destination) }
+            }
+        } catch {
+            for (destination, backup) in applied.reversed() {
+                try? fm.removeItem(at: destination)
+                if let backup = backup { try? fm.moveItem(at: backup, to: destination) }
+            }
+            throw error
+        }
+    }
+    func deleteRecallModel(_ id: String) throws -> String {
+        let store = try recallStore(), model = try store.model(id)
+        try store.rejectLinks(store.root)
+        return try store.withLock {
+            let selected = try store.selectedID()
+            let next = selected == id ? store.catalogue.models.first(where: { $0.id != id && (try? store.ready($0)) != nil })?.id : selected
+            let staging = store.root.appendingPathComponent(".staging-\(UUID().uuidString)")
+            try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+            defer { try? fm.removeItem(at: staging) }
+            let selection = staging.appendingPathComponent("selection.json")
+            try encoded(["modelId": next as Any? ?? NSNull()]).write(to: selection)
+            try commitRecall([(nil, store.modelFile(model)), (nil, store.receiptFile(model)), (selection, store.root.appendingPathComponent("selected-model.json"))], staging: staging, store: store)
+            if id != RecallModels.originalID {
+                let folder = store.modelFile(model).deletingLastPathComponent()
+                if (try? fm.contentsOfDirectory(atPath: folder.path).isEmpty) == true { try? fm.removeItem(at: folder) }
+            }
+            let suffix = next == nil ? "No model is selected. Download a model to generate again." : "Other installed models remain available."
+            return "Deleted \(model.name) and its model files. \(suffix) Saved highlights and recall cards are unchanged; the shared runtime remains installed."
+        }
+    }
     func installRecall(
-        assetsRoot: URL? = nil, dryRun: Bool = false,
-        progress: @escaping (String) -> Void = { _ in }
+        assetsRoot: URL? = nil, dryRun: Bool = false, modelID: String = RecallModels.originalID,
+        control: RecallSetupControl? = nil, progress: @escaping (String) -> Void = { _ in }
     ) throws -> String {
         let os = ProcessInfo.processInfo.operatingSystemVersion
         guard os.majorVersion > 13 || os.majorVersion == 13 && os.minorVersion >= 3 else {
-            throw SetupError(
-                message:
-                    "Local recall needs macOS 13.3 or later. Highlighting and manual review still work."
-            )
+            throw SetupError(message: "Local recall needs macOS 13.3 or later. Highlighting and manual review still work.")
         }
         let descriptor = try read("recall-model.json", as: RecallAssets.self)
+        let store = try recallStore(), model = try store.model(modelID)
         #if arch(arm64)
-            let architecture = "arm64"
+        let architecture = "arm64"
         #else
-            let architecture = "x86_64"
+        let architecture = "x86_64"
         #endif
         guard descriptor.protocolVersion == 1, let runtime = descriptor.runtimes[architecture]
-        else {
-            throw SetupError(message: "Update Glint for Mac to set up local recall.")
+        else { throw SetupError(message: "Update Glint for Mac to set up local recall.") }
+        let directory = store.root, executable = directory.appendingPathComponent("glint-recall")
+        for name in ["", "glint-recall", "recall-model.json", "recall-models.json", "recall-task.json", "selected-model.json", "inference.lock"] {
+            try store.rejectLinks(name.isEmpty ? directory : directory.appendingPathComponent(name))
         }
-        let directory = support.appendingPathComponent("GlintRecall")
-        let executable = directory.appendingPathComponent("glint-recall")
-        for name in [
-            "", "glint-recall", "recall-model.json", "recall-task.json", "receipt.json", "assets",
-            "inference.lock",
-        ] {
-            try rejectLink(name.isEmpty ? directory : directory.appendingPathComponent(name))
-        }
+        try store.rejectLinks(store.modelFile(model)); try store.rejectLinks(store.receiptFile(model)); try store.rejectLinks(store.runtime)
         let entries = try recallRegistrations(executable: executable)
         let helper = try Data(contentsOf: resources.appendingPathComponent("glint-recall"))
-        guard !helper.isEmpty else {
-            throw SetupError(message: "The bundled local recall helper is missing.")
-        }
-        if dryRun {
-            return
-                "Ready to set up optional English recall. Downloads approximately 651 MB. No files changed."
-        }
-        try fm.createDirectory(
-            at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
-        )
-        let fd = open(
-            directory.appendingPathComponent("inference.lock").path, O_RDWR | O_CREAT | O_NOFOLLOW,
-            0o600)
-        guard fd >= 0 else { throw SetupError(message: "Could not prepare recall setup.") }
-        defer { close(fd) }
-        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
-            throw SetupError(
-                message:
-                    "A recall request or setup is already running. Try setup again when it finishes."
-            )
-        }
-        defer { flock(fd, LOCK_UN) }
-        let staging = directory.appendingPathComponent(".staging-\(UUID().uuidString)")
-        try fm.createDirectory(
-            at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        defer { try? fm.removeItem(at: staging) }
-        let stagedAssets = staging.appendingPathComponent("assets")
-        try fm.createDirectory(at: stagedAssets, withIntermediateDirectories: false)
-        let model = stagedAssets.appendingPathComponent("model.gguf")
-        let archive = stagedAssets.appendingPathComponent("runtime.tar.gz")
-        progress("Preparing optional local recall…")
-        if let local = assetsRoot {
-            // Explicit developer/test CLI only; browser messages never supply paths.
-            try fm.copyItem(at: local.appendingPathComponent("Qwen3-0.6B-Q8_0.gguf"), to: model)
-            try fm.copyItem(
-                at: local.appendingPathComponent("llama-b11429-bin-macos-\(architecture).tar.gz"),
-                to: archive)
-        } else {
-            let cachedModel = directory.appendingPathComponent("assets/model.gguf")
-            let cachedRuntime = directory.appendingPathComponent("assets/runtime.tar.gz")
-            if (try? verifyRecallFile(
-                cachedModel, bytes: descriptor.modelBytes, digest: descriptor.modelSha256)) != nil,
-                (try? verifyRecallFile(cachedRuntime, bytes: runtime.bytes, digest: runtime.sha256))
-                    != nil
-            {
-                try fm.copyItem(at: cachedModel, to: model)
-                try fm.copyItem(at: cachedRuntime, to: archive)
+        guard !helper.isEmpty else { throw SetupError(message: "The bundled local recall helper is missing.") }
+        if dryRun { return "Ready to download or repair \(model.name) (\(ByteCountFormatter.string(fromByteCount: model.bytes + runtime.bytes, countStyle: .decimal))). No files changed." }
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        return try store.withLock {
+            try control?.check()
+            // Reserve room for staging, replacement and unpacking without claiming a RAM budget.
+            if let attributes = try? fm.attributesOfFileSystem(forPath: directory.path),
+                let free = attributes[.systemFreeSize] as? NSNumber,
+                free.int64Value < model.bytes * 2 + runtime.bytes * 4 + 32_000_000 {
+                throw SetupError(message: "Not enough free disk space to safely download or repair this model.")
+            }
+            let staging = directory.appendingPathComponent(".staging-\(UUID().uuidString)")
+            try fm.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            defer { try? fm.removeItem(at: staging) }
+            let stagedModel = staging.appendingPathComponent("model.gguf")
+            let installedFile = store.modelFile(model), cachedArchive = directory.appendingPathComponent("assets/runtime.tar.gz")
+            try store.rejectLinks(cachedArchive)
+            progress("Preparing \(model.name)…")
+            if let local = assetsRoot {
+                try fm.copyItem(at: local.appendingPathComponent(model.file), to: stagedModel)
+            } else if (try? verifyRecallFile(installedFile, bytes: model.bytes, digest: model.sha256)) != nil {
+                try fm.copyItem(at: installedFile, to: stagedModel)
             } else {
-                try RecallDownload(
-                    destination: model, expected: descriptor.modelBytes, progress: progress
-                ).fetch(descriptor.modelURL)
-                try RecallDownload(
-                    destination: archive, expected: runtime.bytes, progress: progress
-                ).fetch(runtime.url)
+                try RecallDownload(destination: stagedModel, expected: model.bytes, progress: progress, control: control).fetch(model.url)
             }
-        }
-        progress("Checking downloaded files…")
-        try verifyRecallFile(model, bytes: descriptor.modelBytes, digest: descriptor.modelSha256)
-        try verifyRecallFile(archive, bytes: runtime.bytes, digest: runtime.sha256)
-        let unpack = Process()
-        unpack.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-        unpack.arguments = ["-xzf", archive.path, "-C", stagedAssets.path]
-        unpack.standardOutput = FileHandle.nullDevice
-        unpack.standardError = FileHandle.nullDevice
-        try unpack.run()
-        unpack.waitUntilExit()
-        guard unpack.terminationStatus == 0 else {
-            throw SetupError(message: "Could not unpack the verified local runtime.")
-        }
-        guard
-            fm.isExecutableFile(
-                atPath: stagedAssets.appendingPathComponent("llama-b11429/llama-completion").path)
-        else {
-            throw SetupError(message: "The downloaded runtime is missing its executable.")
-        }
-        if let files = fm.enumerator(at: stagedAssets, includingPropertiesForKeys: nil) {
-            for case let path as URL in files {
-                guard path.resolvingSymlinksInPath().path.hasPrefix(stagedAssets.path + "/") else {
-                    throw SetupError(message: "Invalid local runtime archive path.")
+            try control?.check()
+            progress("Checking \(model.name)…")
+            try verifyRecallFile(stagedModel, bytes: model.bytes, digest: model.sha256)
+            var changes: [(URL?, URL)] = [(stagedModel, installedFile)]
+            if (try? verifyRecallFile(cachedArchive, bytes: runtime.bytes, digest: runtime.sha256)) == nil || !fm.isExecutableFile(atPath: store.runtime.path) {
+                let stagedRuntime = staging.appendingPathComponent("runtime")
+                try fm.createDirectory(at: stagedRuntime, withIntermediateDirectories: false)
+                let archive = stagedRuntime.appendingPathComponent("runtime.tar.gz")
+                if let local = assetsRoot {
+                    try fm.copyItem(at: local.appendingPathComponent("llama-b11429-bin-macos-\(architecture).tar.gz"), to: archive)
+                } else if (try? verifyRecallFile(cachedArchive, bytes: runtime.bytes, digest: runtime.sha256)) != nil {
+                    try fm.copyItem(at: cachedArchive, to: archive)
+                } else {
+                    try RecallDownload(destination: archive, expected: runtime.bytes, progress: progress, control: control).fetch(runtime.url)
                 }
+                try control?.check()
+                try verifyRecallFile(archive, bytes: runtime.bytes, digest: runtime.sha256)
+                let unpack = Process()
+                unpack.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+                unpack.arguments = ["-xzf", archive.path, "-C", stagedRuntime.path]
+                unpack.standardOutput = FileHandle.nullDevice; unpack.standardError = FileHandle.nullDevice
+                try unpack.run(); unpack.waitUntilExit()
+                guard unpack.terminationStatus == 0, fm.isExecutableFile(atPath: stagedRuntime.appendingPathComponent("llama-b11429/llama-completion").path)
+                else { throw SetupError(message: "Could not unpack the verified local runtime.") }
+                if let files = fm.enumerator(at: stagedRuntime, includingPropertiesForKeys: nil) {
+                    for case let path as URL in files {
+                        guard path.resolvingSymlinksInPath().path.hasPrefix(stagedRuntime.path + "/")
+                        else { throw SetupError(message: "Invalid local runtime archive path.") }
+                    }
+                }
+                changes += [(stagedRuntime.appendingPathComponent("llama-b11429"), directory.appendingPathComponent("assets/llama-b11429")), (archive, cachedArchive)]
             }
+            let receipt = staging.appendingPathComponent("receipt.json")
+            let modified = try fm.attributesOfItem(atPath: stagedModel.path)[.modificationDate] as! Date
+            try encoded(["protocol": 1, "revision": model.revision, "modelSha256": model.sha256, "modelModified": modified.timeIntervalSince1970]).write(to: receipt)
+            changes.append((receipt, store.receiptFile(model)))
+            let helperFile = staging.appendingPathComponent("helper")
+            try helper.write(to: helperFile); try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helperFile.path)
+            changes.append((helperFile, executable))
+            for file in ["recall-model.json", "recall-models.json", "recall-task.json"] {
+                let source = staging.appendingPathComponent(file)
+                try fm.copyItem(at: resources.appendingPathComponent(file), to: source)
+                changes.append((source, directory.appendingPathComponent(file)))
+            }
+            let selection = staging.appendingPathComponent("selection.json")
+            let previous = try store.selectedID()
+            try encoded(["modelId": previous ?? model.id]).write(to: selection)
+            changes.append((selection, directory.appendingPathComponent("selected-model.json")))
+            for (index, entry) in entries.enumerated() {
+                let source = staging.appendingPathComponent("registration-\(index).json")
+                try entry.1.write(to: source)
+                changes.append((source, entry.0))
+            }
+            try control?.check()
+            let freshEntries = try recallRegistrations(executable: executable)
+            guard freshEntries.count == entries.count, zip(freshEntries, entries).allSatisfy({ $0.0.0 == $0.1.0 && $0.0.1 == $0.1.1 })
+            else { throw SetupError(message: "Browser registrations changed during setup. Try again; existing models are unchanged.") }
+            // Registration paths are outside the model root; their ancestors were
+            // separately preflighted by recallRegistrations before any download.
+            try commitRecall(changes, staging: staging, store: store)
+            return "\(model.name) is ready. Return to Glint → Edit highlight → Local recall, refresh models and choose it. Enablement and saved highlights are unchanged."
         }
-        let assets = directory.appendingPathComponent("assets")
-        let previous = staging.appendingPathComponent("previous")
-        if fm.fileExists(atPath: assets.path) { try fm.moveItem(at: assets, to: previous) }
-        do { try fm.moveItem(at: stagedAssets, to: assets) } catch {
-            if fm.fileExists(atPath: previous.path) { try? fm.moveItem(at: previous, to: assets) }
-            throw error
-        }
-        try helper.write(to: executable, options: .atomic)
-        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
-        for file in ["recall-model.json", "recall-task.json"] {
-            try Data(contentsOf: resources.appendingPathComponent(file)).write(
-                to: directory.appendingPathComponent(file), options: .atomic)
-        }
-        let modified =
-            try fm.attributesOfItem(atPath: assets.appendingPathComponent("model.gguf").path)[
-                .modificationDate] as! Date
-        try encoded([
-            "protocol": 1, "revision": descriptor.revision, "modelSha256": descriptor.modelSha256,
-            "modelModified": modified.timeIntervalSince1970,
-        ]).write(to: directory.appendingPathComponent("receipt.json"), options: .atomic)
-        for (file, data) in entries {
-            try fm.createDirectory(
-                at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
-                attributes: [.posixPermissions: 0o700])
-            try data.write(to: file, options: .atomic)
-            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-        }
-        return
-            "English recall is ready. Return to Glint, open Edit highlight → Local recall, and enable it in each browser. Setup does not enable generation or change saved highlights."
     }
 }

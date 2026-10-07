@@ -6,14 +6,23 @@ final class SetupDelegate: NSObject, NSApplicationDelegate {
     var status: NSTextField!
     var button: NSButton!
     var recallButton: NSButton!
+    var manageButton: NSButton!
+    var manager: ModelManager?
     var working = false
-    let installer = GlintInstaller(resources: Bundle.main.resourceURL!)
+    let installer: GlintInstaller
+    var previewManager = false
+    var captureManager: String?
+    init(support: URL? = nil) {
+        installer = GlintInstaller(resources: Bundle.main.resourceURL!, support: support)
+        super.init()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 640, height: 760),
             styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
         window.title = "Glint for Mac"
+        window.isReleasedWhenClosed = false
         window.center()
         let heading = NSTextField(labelWithString: "Keep your highlights together.")
         heading.font = .systemFont(ofSize: 25, weight: .semibold)
@@ -39,13 +48,18 @@ final class SetupDelegate: NSObject, NSApplicationDelegate {
             action: #selector(setupRecall))
         recallButton.bezelStyle = .rounded
         recallButton.setAccessibilityIdentifier("recall-setup-button")
+        manageButton = NSButton(title: "Manage models", target: self, action: #selector(manageModels))
+        manageButton.bezelStyle = .rounded
+        manageButton.setAccessibilityIdentifier("model-manager-button")
+        let recallActions = NSStackView(views: [recallButton, manageButton])
+        recallActions.spacing = 12
         let recallHeading = NSTextField(labelWithString: "Optional local recall")
         recallHeading.font = .systemFont(ofSize: 18, weight: .semibold)
         let recallDetail = label(
-            "Download a local model and runtime for English fill-in-the-blank drafts. Requires macOS 13.3 or later. Generation runs only when requested inside Glint, then exits. Setup does not enable it or change saved highlights."
+            "Download a local model and runtime for English recall and experimental expression-learning drafts with English/Bengali context. Check generated meanings and examples. Requires macOS 13.3 or later. Generation runs only when requested inside Glint, then exits. Setup does not enable it or change saved highlights."
         )
         let stack = NSStackView(views: [
-            heading, intro, supported, detail, button, recallHeading, recallDetail, recallButton,
+            heading, intro, supported, detail, button, recallHeading, recallDetail, recallActions,
             status,
         ])
         stack.orientation = .vertical
@@ -70,7 +84,24 @@ final class SetupDelegate: NSObject, NSApplicationDelegate {
         {
             window.title += " — Preview"
         }
-        show()
+        if previewManager {
+            manageModels()
+            if let image = captureManager {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in
+                    if let view = manager?.window.contentView {
+                        view.layoutSubtreeIfNeeded(); view.displayIfNeeded()
+                        if let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                            view.cacheDisplay(in: view.bounds, to: bitmap)
+                            if let bytes = bitmap.representation(using: .png, properties: [:]) {
+                                do { try bytes.write(to: URL(fileURLWithPath: image), options: .atomic) }
+                                catch { fputs("\(error.localizedDescription)\n", stderr) }
+                            }
+                        }
+                    }
+                    NSApp.terminate(nil)
+                }
+            }
+        } else { show() }
     }
     func label(_ text: String) -> NSTextField {
         let field = NSTextField(wrappingLabelWithString: text)
@@ -91,13 +122,29 @@ final class SetupDelegate: NSObject, NSApplicationDelegate {
     func application(_ application: NSApplication, open urls: [URL]) {
         // Links can only show the setup window. They cannot supply paths, IDs, or perform writes.
         if urls.contains(where: { $0.absoluteString == "glint-local://setup" }) { show() }
+        if urls.contains(where: { $0.absoluteString == "glint-local://models" }) { show(); manageModels() }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if working { status.stringValue = "Finish or cancel model setup before quitting."; return .terminateCancel }
+        return .terminateNow
+    }
+    @objc func manageModels() {
+        guard !working else { return }
+        if manager == nil {
+            manager = ModelManager(installer: installer)
+            manager?.workingChanged = { [weak self] busy in
+                self?.working = busy; self?.button.isEnabled = !busy; self?.recallButton.isEnabled = !busy; self?.manageButton.isEnabled = !busy
+            }
+        }
+        manager?.show()
+    }
     @objc func setup() {
         guard !working else { return }
         working = true
         button.isEnabled = false
         recallButton.isEnabled = false
+        manageButton.isEnabled = false
         status.stringValue = "Setting up browsers…"
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             let result = Result { try installer.install() }
@@ -105,6 +152,7 @@ final class SetupDelegate: NSObject, NSApplicationDelegate {
                 working = false
                 button.isEnabled = true
                 recallButton.isEnabled = true
+                manageButton.isEnabled = true
                 button.title = "Repair browser connections"
                 switch result {
                 case .success(let message): status.stringValue = message
@@ -121,6 +169,7 @@ final class SetupDelegate: NSObject, NSApplicationDelegate {
         working = true
         button.isEnabled = false
         recallButton.isEnabled = false
+        manageButton.isEnabled = false
         status.stringValue = "Preparing local recall…"
         DispatchQueue.global(qos: .utility).async { [self] in
             let result = Result {
@@ -132,6 +181,7 @@ final class SetupDelegate: NSObject, NSApplicationDelegate {
                 working = false
                 button.isEnabled = true
                 recallButton.isEnabled = true
+                manageButton.isEnabled = true
                 switch result {
                 case .success(let message): status.stringValue = message
                 case .failure(let error):
@@ -144,12 +194,13 @@ final class SetupDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+#if !GLINT_SETUP_UI_TEST
 @main
 struct GlintSetupMain {
     static func main() {
         umask(0o077)
         let args = Array(CommandLine.arguments.dropFirst())
-        if args.contains("--install") || args.contains("--install-recall") {
+        if args.contains("--install") || args.contains("--install-recall") || args.contains("--list-models") || args.contains("--select-model") || args.contains("--delete-model") {
             // Developer/test CLI shares the same installer as the app; never reached through a URL.
             do {
                 let value: (String) -> String? = { key in
@@ -159,7 +210,7 @@ struct GlintSetupMain {
                 }
                 guard
                     args.allSatisfy({
-                        $0 == "--install" || $0 == "--install-recall" || $0 == "--dry-run"
+                        $0 == "--install" || $0 == "--install-recall" || $0 == "--list-models" || $0 == "--select-model" || $0 == "--delete-model" || $0.hasPrefix("--model=") || $0 == "--dry-run"
                             || $0.hasPrefix("--support-root=")
                             || $0.hasPrefix("--chromium-id=") || $0.hasPrefix("--assets-root=")
                     })
@@ -172,26 +223,40 @@ struct GlintSetupMain {
                 let installer = GlintInstaller(
                     resources: Bundle.main.resourceURL!, support: support,
                     extraChromiumId: value("--chromium-id"))
-                guard !(args.contains("--install") && args.contains("--install-recall")),
-                    args.contains("--install-recall") || value("--assets-root") == nil
+                let operations = ["--install", "--install-recall", "--list-models", "--select-model", "--delete-model"].filter { args.contains($0) }
+                guard operations.count == 1,
+                    args.contains("--install-recall") || value("--assets-root") == nil,
+                    !args.contains("--dry-run") || ["--install", "--install-recall"].contains(operations[0])
                 else { throw SetupError(message: "Choose one setup operation.") }
-                if args.contains("--install-recall") {
-                    print(
-                        try installer.installRecall(
-                            assetsRoot: value("--assets-root").map {
-                                URL(fileURLWithPath: $0, isDirectory: true)
-                            }, dryRun: args.contains("--dry-run")))
-                } else {
-                    print(try installer.install(dryRun: args.contains("--dry-run")))
+                switch operations[0] {
+                case "--list-models": print(String(data: try installer.encoded(installer.recallModelList()), encoding: .utf8)!)
+                case "--select-model", "--delete-model":
+                    guard let id = value("--model") else { throw SetupError(message: "Choose a model.") }
+                    print(try operations[0] == "--select-model" ? installer.selectRecallModel(id) : installer.deleteRecallModel(id))
+                case "--install-recall":
+                    print(try installer.installRecall(assetsRoot: value("--assets-root").map { URL(fileURLWithPath: $0, isDirectory: true) }, dryRun: args.contains("--dry-run"), modelID: value("--model") ?? RecallModels.originalID))
+                default: print(try installer.install(dryRun: args.contains("--dry-run")))
                 }
+
             } catch {
                 fputs("\(error.localizedDescription)\n", stderr)
                 exit(1)
             }
             return
         }
+        var previewSupport: URL?
+        let preview = args.contains("--preview-model-manager")
+        if preview {
+            guard let release = try? JSONDecoder().decode(SetupRelease.self, from: Data(contentsOf: Bundle.main.resourceURL!.appendingPathComponent("release.json"))), release.channel == "preview",
+                args.allSatisfy({ $0 == "--preview-model-manager" || $0.hasPrefix("--support-root=") || $0.hasPrefix("--capture-model-manager=") }),
+                let path = args.first(where: { $0.hasPrefix("--support-root=") }).map({ String($0.dropFirst("--support-root=".count)) }), path.hasPrefix("/")
+            else { fputs("Choose a disposable support root in a preview build.\n", stderr); exit(1) }
+            previewSupport = URL(fileURLWithPath: path, isDirectory: true)
+        }
         let app = NSApplication.shared
-        let delegate = SetupDelegate()
+        let delegate = SetupDelegate(support: previewSupport)
+        delegate.previewManager = preview
+        delegate.captureManager = preview ? args.first(where: { $0.hasPrefix("--capture-model-manager=") }).map({ String($0.dropFirst("--capture-model-manager=".count)) }) : nil
         app.delegate = delegate
         app.setActivationPolicy(.regular)
         let menu = NSMenu()
@@ -206,3 +271,4 @@ struct GlintSetupMain {
         withExtendedLifetime(delegate) { app.run() }
     }
 }
+#endif

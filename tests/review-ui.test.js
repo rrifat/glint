@@ -5,6 +5,7 @@ import { JSDOM } from "jsdom";
 import { webcrypto } from "node:crypto";
 import {
   LEGACY_RECALL_MODEL,
+  RECALL_MODELS,
   recallSourceRevision,
 } from "../src/recall-proposals.js";
 const code = (
@@ -108,11 +109,32 @@ test("review asks before reveal, saves one action, and practice skip leaves the 
     await settle();
     assert.equal(saves, 1);
     assert.match(review.node.textContent, /Next review/);
+    row.review.generated.model = RECALL_MODELS["qwen2.5-0.5b-q8"].reviewModel;
+    row.review.generated.sourceRevision = await recallSourceRevision(
+      row,
+      row.review.generated.model,
+    );
     button("Practise enabled highlights").click();
     await settle();
+    assert.doesNotMatch(review.node.textContent, /The source has changed/);
     button("Next without changing schedule").click();
     await settle();
     assert.equal(saves, 1);
+    row.review.generated.model = "Qwen3-0.6B Q8_0 / expression-v1";
+    row.context = { after: "কাউকে মন্তব্য দিয়ে উসকে দেওয়া" };
+    row.review.generated.sourceRevision = await recallSourceRevision(
+      row,
+      row.review.generated.model,
+    );
+    button("Practise enabled highlights").click();
+    await settle();
+    assert.doesNotMatch(review.node.textContent, /The source has changed/);
+    button("Next without changing schedule").click();
+    await settle();
+    row.context.after = "অন্য ব্যাখ্যা";
+    button("Practise enabled highlights").click();
+    await settle();
+    assert.match(review.node.textContent, /The source has changed/);
   } finally {
     w.close();
   }

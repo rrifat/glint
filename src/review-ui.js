@@ -1,8 +1,8 @@
 import { readDraft, writeDraft } from "./editor-drafts.js";
 import { makeRecallControls } from "./recall-ui.js";
+import { expressionContext } from "./recall-expression.js";
 import {
-  RECALL_MODEL,
-  LEGACY_RECALL_MODEL,
+  isRecallModel,
   recallContext,
   recallSourceRevision,
 } from "./recall-proposals.js";
@@ -169,6 +169,7 @@ export function makeReviewEditor(row, dirty) {
         row.scope,
         row.source,
         recallContext(row.anchor.exact, row.context),
+        expressionContext(row.anchor.exact, row.context),
       ]) !==
       JSON.stringify([
         next.anchor.exact,
@@ -176,6 +177,7 @@ export function makeReviewEditor(row, dirty) {
         next.scope,
         next.source,
         recallContext(next.anchor.exact, next.context),
+        expressionContext(next.anchor.exact, next.context),
       ]);
     const clean = current() === baseline;
     if (reviewChanged || sourceChanged) recall.clear();
@@ -338,9 +340,7 @@ export function makeReview({ showError, jump }) {
       current = row;
       revision = await sourceRevision(row);
       const generatedModel = row.review.generated?.model;
-      const generatedRevision = [RECALL_MODEL, LEGACY_RECALL_MODEL].includes(
-        generatedModel,
-      )
+      const generatedRevision = isRecallModel(generatedModel)
         ? await recallSourceRevision(row, generatedModel)
         : revision;
       if (token !== generation) return;

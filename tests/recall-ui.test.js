@@ -4,7 +4,12 @@ import { build } from "esbuild";
 import { JSDOM } from "jsdom";
 import { webcrypto } from "node:crypto";
 import { recallSource } from "../src/recall-source.js";
-import { RECALL_ENABLED_KEY, RECALL_MODEL } from "../src/recall-proposals.js";
+import {
+  RECALL_ENABLED_KEY,
+  RECALL_MODEL,
+  RECALL_MODEL_KEY,
+  RECALL_MODELS,
+} from "../src/recall-proposals.js";
 const code = (
   await build({
     stdin: {
@@ -18,6 +23,13 @@ const code = (
   })
 ).outputFiles[0].text;
 const settle = () => new Promise((resolve) => setTimeout(resolve, 35));
+const expressionDraft = {
+  expression: "take a jab at",
+  meaning: "Make a pointed remark to provoke someone.",
+  question:
+    "Which expression describes provoking someone with a pointed remark?",
+  example: "He took a jab at me about being late.",
+};
 function event() {
   const listeners = new Set();
   return {
@@ -33,6 +45,8 @@ async function fixture({
   compatible = true,
   optionalPermission,
   helperError,
+  modelManager = true,
+  expressionHelper = true,
 } = {}) {
   const dom = new JSDOM("<body></body>", {
       runScripts: "outside-only",
@@ -100,7 +114,7 @@ async function fixture({
           return {
             ok: true,
             capabilities: compatible
-              ? { localRecall: 1, review: 1 }
+              ? { localRecall: 1, expressionRecall: 1, review: 1 }
               : { review: 1 },
           };
         if (message.type === "recall-source") {
@@ -130,14 +144,50 @@ async function fixture({
                     })
                   : port.reply(),
               );
+            if (message.type === "models")
+              queueMicrotask(() =>
+                port.onMessage.emit({
+                  id: message.id,
+                  ok: true,
+                  protocol: 1,
+                  taskVersion: 1,
+                  ...(modelManager
+                    ? {
+                        modelManager: 1,
+                        selectedModel: "qwen3-0.6b-q8",
+                        models: Object.entries(RECALL_MODELS).map(
+                          ([id, model]) => ({
+                            id,
+                            ...model,
+                            ready: true,
+                            installed: true,
+                          }),
+                        ),
+                      }
+                    : {}),
+                }),
+              );
           },
-          reply: (choice) =>
+          reply: (choice, modelId = port.message.modelId || "qwen3-0.6b-q8") =>
             port.onMessage.emit({
               id: port.message.id,
               ok: true,
               protocol: 1,
-              taskVersion: 1,
+              taskVersion: port.message.taskVersion || 1,
               choice: choice ?? 0,
+              ...(expressionHelper ? { expressionRecall: 1 } : {}),
+              ...(port.message.taskVersion === 2 ? { draft: choice } : {}),
+              ...(modelManager
+                ? {
+                    modelId,
+                    reviewModel: RECALL_MODELS[modelId].reviewModel.replace(
+                      "source-gap-v2",
+                      port.message.taskVersion === 2
+                        ? "expression-v1"
+                        : "source-gap-v2",
+                    ),
+                  }
+                : {}),
             }),
           disconnect: () => {
             port.disconnected = true;
@@ -170,7 +220,7 @@ async function fixture({
     onChanged,
     permissions,
     generate: async () => {
-      button("Generate recall draft").click();
+      (button("Generate recall draft") || button("Regenerate draft")).click();
       await settle();
       return ports.at(-1);
     },
@@ -185,6 +235,227 @@ async function fixture({
     },
   };
 }
+test("expression mode uses Bengali context, keeps original/manual data and accepts edited answers into an independent draft", async () => {
+  const f = await fixture({ enabled: true });
+  try {
+    const original = {
+      ...f.row(),
+      anchor: { exact: "needle or take a jab at" },
+      context: {
+        after: "ওই মন্তব্যগুলো দিয়ে সে আমাকে উসকে দেওয়ার চেষ্টা করছিল।",
+      },
+    };
+    f.setRow(original);
+    f.editor.update(original);
+    const choose = (label, value) => {
+      const select = f.editor.node.querySelector(`[aria-label="${label}"]`);
+      select.value = value;
+      select.dispatchEvent(new f.w.Event("change", { bubbles: true }));
+    };
+    choose("Exercise", "expression");
+    choose("Answer detail", "example");
+    let port = await f.generate();
+    assert.equal(port.message.taskVersion, 2);
+    assert.equal(port.message.context.after, original.context.after);
+    assert.equal(port.message.quote, original.anchor.exact);
+    port.reply(expressionDraft);
+    await settle();
+    assert.equal(f.editor.node.querySelector(".recall-proposal").hidden, false);
+    assert.equal(f.editor.question.value, "My saved question");
+    assert.match(
+      f.editor.node.querySelector(".recall-expression-source").textContent,
+      /ওই মন্তব্য/,
+    );
+    const answer = f.editor.node.querySelector(
+      '[aria-label="Proposed recall answer"]',
+    );
+    answer.value += "\nMy own memory cue.";
+    f.button("Accept draft").click();
+    await settle();
+    assert.match(f.editor.answer.value, /My own memory cue/);
+    assert.equal(
+      f.editor.value().generated.model,
+      "Qwen3-0.6B Q8_0 / expression-v1",
+    );
+    assert.equal(f.editor.value().enabled, false);
+    assert.equal(f.data[f.key][0].review.answer, "My saved answer");
+    assert.deepEqual(f.data[f.key][0].anchor, original.anchor);
+    assert.deepEqual(f.data[f.key][0].context, original.context);
+    // Settings changes cancel native work; reset preserves saved/manual review.
+    port = await f.generate();
+    choose("Response variation", "0.7");
+    assert.equal(port.disconnected, true);
+    port.reply(expressionDraft);
+    await settle();
+    assert.equal(f.editor.node.querySelector(".recall-proposal").hidden, true);
+    f.button("Reset response settings").click();
+    assert.equal(
+      f.editor.node.querySelector('[aria-label="Response variation"]').value,
+      "0.4",
+    );
+    assert.match(f.editor.answer.value, /My own memory cue/);
+  } finally {
+    f.close();
+  }
+});
+test("expression refusal, wrong source and changed Bengali clues cannot overwrite review material", async () => {
+  const f = await fixture({ enabled: true });
+  try {
+    const original = {
+      ...f.row(),
+      anchor: { exact: "take a jab at" },
+      context: { after: "কাউকে মন্তব্য দিয়ে উসকে দেওয়া" },
+    };
+    f.setRow(original);
+    f.editor.update(original);
+    const select = f.editor.node.querySelector('[aria-label="Exercise"]');
+    select.value = "expression";
+    select.dispatchEvent(new f.w.Event("change", { bubbles: true }));
+    let port = await f.generate();
+    port.reply({ status: "unavailable" });
+    await settle();
+    assert.match(
+      f.editor.node.textContent,
+      /could not find a useful expression/,
+    );
+    assert.equal(f.editor.question.value, "My saved question");
+    port = await f.generate();
+    port.reply({ ...expressionDraft, expression: "needle someone" });
+    await settle();
+    assert.match(f.editor.node.textContent, /not copied exactly/);
+    port = await f.generate();
+    port.reply(expressionDraft);
+    await settle();
+    f.setRow({
+      ...original,
+      context: { after: "এটি সম্পূর্ণ ভিন্ন ব্যাখ্যা" },
+    });
+    f.button("Accept draft").click();
+    await settle();
+    assert.match(f.editor.node.textContent, /current edits are preserved/);
+    assert.equal(f.editor.answer.value, "My saved answer");
+  } finally {
+    f.close();
+  }
+});
+test("paired recall bypasses models, preserves the exact English/Bengali mapping and focuses AI on a complete target", async () => {
+  const f = await fixture({ enabled: true });
+  try {
+    const original = {
+      ...f.row(),
+      anchor: {
+        exact:
+          "What remains to be done?= আর কী কী করা বাকি?get a feature working=feature-টাকে কার্যকরভাবে চালু করাa lightweight model= কম resource ব্যবহার করা ছোট model",
+      },
+    };
+    f.setRow(original);
+    f.editor.update(original);
+    const choose = (label, value) => {
+      const select = f.editor.node.querySelector(`[aria-label="${label}"]`);
+      select.value = value;
+      select.dispatchEvent(new f.w.Event("change", { bubbles: true }));
+      return select;
+    };
+    choose("Exercise", "expression");
+    const targets = f.editor.node.querySelector(
+      '[aria-label="Expression to practise"]',
+    );
+    assert.deepEqual(
+      [...targets.options].map((option) => option.textContent),
+      [
+        "What remains to be done?",
+        "get a feature working",
+        "a lightweight model",
+      ],
+    );
+    const generateCount = () =>
+      f.ports.filter((port) => port.message?.type === "generate").length;
+    const before = generateCount();
+    choose("Expression to practise", targets.options[1].value);
+    await f.generate();
+    assert.equal(generateCount(), before);
+    assert.match(
+      f.editor.node.querySelector('[aria-label="Proposed recall question"]')
+        .value,
+      /feature-টাকে কার্যকরভাবে চালু করা/,
+    );
+    assert.equal(
+      f.editor.node.querySelector('[aria-label="Proposed recall answer"]')
+        .value,
+      "get a feature working",
+    );
+    assert.match(
+      f.editor.node.querySelector(".recall-status").textContent,
+      /No model used/,
+    );
+    f.button("Accept draft").click();
+    await settle();
+    assert.equal(f.editor.answer.value, "get a feature working");
+    assert.equal(f.editor.value().generated, undefined);
+    assert.equal(f.data[f.key][0].review.answer, "My saved answer");
+    assert.deepEqual(f.data[f.key][0].anchor, original.anchor);
+    choose("Exercise", "meaning");
+    choose("Expression to practise", targets.options[2].value);
+    const port = await f.generate();
+    assert.equal(port.message.quote, "a lightweight model");
+    assert.equal(
+      port.message.context.after,
+      "কম resource ব্যবহার করা ছোট model",
+    );
+    port.reply({ ...expressionDraft, expression: "model" });
+    await settle();
+    assert.equal(f.editor.node.querySelector(".recall-proposal").hidden, true);
+    assert.match(
+      f.editor.node.querySelector(".recall-status").textContent,
+      /fragment/,
+    );
+    const next = await f.generate();
+    choose("Expression to practise", targets.options[0].value);
+    assert.equal(next.disconnected, true);
+    next.reply({ ...expressionDraft, expression: "a lightweight model" });
+    await settle();
+    assert.equal(f.editor.node.querySelector(".recall-proposal").hidden, true);
+    choose("Exercise", "expression");
+    await f.generate();
+    f.setRow({
+      ...original,
+      anchor: {
+        exact: original.anchor.exact.replace("আর কী কী করা বাকি?", "অন্য অর্থ"),
+      },
+    });
+    f.button("Accept draft").click();
+    await settle();
+    assert.match(
+      f.editor.node.querySelector(".recall-status").textContent,
+      /current edits are preserved/,
+    );
+    assert.equal(f.editor.answer.value, "get a feature working");
+  } finally {
+    f.close();
+  }
+});
+test("older helpers reject expression generation before inference but keep existing gap recall available", async () => {
+  const f = await fixture({ enabled: true, expressionHelper: false });
+  try {
+    const select = f.editor.node.querySelector('[aria-label="Exercise"]');
+    select.value = "meaning";
+    select.dispatchEvent(new f.w.Event("change", { bubbles: true }));
+    await f.generate();
+    assert.match(f.editor.node.textContent, /Update Glint for Mac and repair/);
+    assert.equal(
+      f.ports.some((p) => p.message.type === "generate"),
+      false,
+    );
+    select.value = "gap";
+    select.dispatchEvent(new f.w.Event("change", { bubbles: true }));
+    const port = await f.generate();
+    port.reply();
+    await settle();
+    assert.equal(f.editor.node.querySelector(".recall-proposal").hidden, false);
+  } finally {
+    f.close();
+  }
+});
 test("local recall requires explicit enable and accepts editable source-based proposals only into the local draft", async () => {
   const f = await fixture();
   try {
@@ -319,7 +590,10 @@ test("Firefox optional permission denial and missing setup cannot enable recall 
       assert.deepEqual(Array.from(f.permissions[0].permissions), [
         "nativeMessaging",
       ]);
-      assert.equal(f.ports.length, options.optionalPermission ? 1 : 0);
+      assert.equal(
+        f.ports.filter((p) => p.message.type === "status").length,
+        options.optionalPermission ? 1 : 0,
+      );
       assert.equal(
         f.data[RECALL_ENABLED_KEY],
         !!(options.optionalPermission && !options.helperError),
@@ -340,7 +614,10 @@ test("short highlights refuse normally without context, generate with English co
     const short = { ...f.row(), anchor: { exact: "needle or take a jab at" } };
     f.setRow(short);
     await f.generate();
-    assert.equal(f.ports.length, 0);
+    assert.equal(
+      f.ports.filter((p) => p.message.type === "generate").length,
+      0,
+    );
     assert.match(
       f.editor.node.textContent,
       /saved English before\/after context/,
@@ -386,6 +663,81 @@ test("short highlights refuse normally without context, generate with English co
     assert.equal(f.editor.answer.value, short.anchor.exact);
     assert.match(f.editor.question.value, /Different surrounding text/);
     assert.equal(f.editor.value().enabled, false);
+  } finally {
+    f.close();
+  }
+});
+
+test("model selection persists per profile, cancels old generation and records the actual model without changing manual fields", async () => {
+  const f = await fixture({ enabled: true });
+  try {
+    const select = f.editor.node.querySelector(
+      '[aria-label="Local recall model"]',
+    );
+    f.button("Refresh models").click();
+    await settle();
+    assert.equal(select.options.length, 3);
+    assert.equal(select.value, "");
+    let port = await f.generate();
+    select.value = "qwen2.5-0.5b-q8";
+    select.dispatchEvent(new f.w.Event("change"));
+    await settle();
+    assert.equal(port.disconnected, true);
+    assert.equal(f.data[RECALL_MODEL_KEY], "qwen2.5-0.5b-q8");
+    assert.equal(f.editor.question.value, "My saved question");
+    port.reply();
+    await settle();
+    assert.equal(f.editor.node.querySelector(".recall-proposal").hidden, true);
+    port = await f.generate();
+    assert.equal(port.message.modelId, "qwen2.5-0.5b-q8");
+    port.reply();
+    await settle();
+    assert.match(f.editor.node.textContent, /Draft ready · Qwen2.5/);
+    f.button("Accept draft").click();
+    await settle();
+    assert.equal(
+      f.editor.value().generated.model,
+      RECALL_MODELS["qwen2.5-0.5b-q8"].reviewModel,
+    );
+    assert.equal(f.editor.answer.value, f.row().anchor.exact);
+    assert.equal(f.data[f.key][0].review.question, "My saved question");
+    port = await f.generate();
+    port.reply(0, "qwen3-0.6b-q8");
+    await settle();
+    assert.match(f.editor.node.textContent, /did not use the selected model/);
+    assert.equal(f.editor.node.querySelector(".recall-proposal").hidden, true);
+    port = await f.generate();
+    port.reply();
+    await settle();
+    f.data[RECALL_MODEL_KEY] = "";
+    f.button("Accept draft").click();
+    await settle();
+    assert.match(f.editor.node.textContent, /current edits are preserved/);
+  } finally {
+    f.close();
+  }
+});
+
+test("an older helper retains Qwen3 recall and cannot silently satisfy a request for another model", async () => {
+  const f = await fixture({ enabled: true, modelManager: false });
+  try {
+    f.button("Refresh models").click();
+    await settle();
+    assert.match(
+      f.editor.node.textContent,
+      /Update Glint for Mac to manage models/,
+    );
+    let port = await f.generate();
+    port.reply();
+    await settle();
+    assert.equal(f.editor.node.querySelector(".recall-proposal").hidden, false);
+    f.data[RECALL_MODEL_KEY] = "qwen2.5-0.5b-q8";
+    port = await f.generate();
+    port.reply();
+    await settle();
+    assert.equal(f.editor.node.querySelector(".recall-proposal").hidden, true);
+    assert.match(f.editor.node.textContent, /did not use the selected model/);
+    assert.equal(f.editor.question.value, "My saved question");
   } finally {
     f.close();
   }
