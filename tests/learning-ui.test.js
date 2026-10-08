@@ -5,6 +5,7 @@ import { JSDOM } from "jsdom";
 import { webcrypto, randomUUID } from "node:crypto";
 import { learningChanges } from "../src/learning-service.js";
 import { reviewChanges } from "../src/review-service.js";
+import { buildLearningSheet } from "../src/learning-data.js";
 const code = (
   await build({
     stdin: {
@@ -69,6 +70,7 @@ function fixture() {
             review: 1,
             localRecall: 1,
             expressionRecall: 1,
+            languageDiscovery: 1,
           },
         };
       try {
@@ -92,6 +94,7 @@ function fixture() {
       }),
       w = dom.window;
     w.TextEncoder = TextEncoder;
+    w.structuredClone = structuredClone;
     Object.defineProperty(w.crypto, "subtle", { value: webcrypto.subtle });
     Object.defineProperty(w.crypto, "randomUUID", { value: randomUUID });
     w.browser = { storage: { local: store }, runtime };
@@ -343,4 +346,82 @@ test("batch AI suggestions keep finished proposals on cancellation, require fiel
     ui.editor.dispose();
     ui.w.close();
   }
+});
+
+function discoveryPorts(f, { capable = true } = {}) {
+  const pending = [];
+  f.data['glint-local-recall-enabled-v1'] = true;
+  f.runtime.connectNative = () => {
+    const listeners = new Set(), disconnects = new Set();
+    const port = { disconnected:false, onMessage:{addListener:fn=>listeners.add(fn),removeListener:fn=>listeners.delete(fn)}, onDisconnect:{addListener:fn=>disconnects.add(fn),removeListener:fn=>disconnects.delete(fn)}, disconnect(){port.disconnected=true;}, postMessage(message){
+      port.message=message;
+      if(message.type==='status') queueMicrotask(()=>port.reply({languageDiscovery:capable?1:undefined}));
+      else if(message.type==='models') queueMicrotask(()=>port.reply({modelManager:1,models:[],selectedModel:'qwen3-0.6b-q8'}));
+      else pending.push(port);
+    }, reply(extra){for(const fn of [...listeners]) fn({id:port.message.id,ok:true,protocol:1,taskVersion:port.message.taskVersion||1,...extra});} };
+    return port;
+  };
+  const finish = (port,chunks)=>port.reply({modelId:'qwen3-0.6b-q8',reviewModel:'Qwen3-0.6B Q8_0 / discovery-v1',discoveries:{chunks}});
+  return {pending,finish};
+}
+test('discovery adds several selected source chunks to an existing edited sheet, retains IDs and leaves review off', async()=>{
+  const f=fixture();
+  f.data[f.key][0].anchor.exact="catch up = meet and talk.\nI'm flat out, but I'll give it a go.";
+  f.data[f.key][0].learningSheet=await buildLearningSheet(f.data[f.key][0]);
+  const original=structuredClone(f.data[f.key][0]), ports=discoveryPorts(f), ui=f.open();
+  try{
+    ui.editor.node.open=true; await settle();
+    ui.edit('English meaning 1','My edited meaning');
+    ui.button('Find useful language').click(); await settle();
+    assert.equal(ports.pending[0].message.taskVersion,3);
+    const reordered = Object.fromEntries(Object.entries(f.data[f.key][0].learningSheet).reverse());
+    ui.editor.update({...f.data[f.key][0],learningSheet:reordered});
+    assert.equal(ports.pending[0].disconnected,false);
+    ports.finish(ports.pending[0],['catch up','flat out','give it a go']); await settle();
+    assert.equal(ui.editor.node.querySelectorAll('.discovery-candidate').length,3);
+    assert.equal(ui.editor.node.querySelectorAll('.discovery-candidate input:disabled').length,1);
+    assert.equal(ui.editor.node.querySelectorAll('.learning-entry').length,1);
+    // Chromium may return object keys in a different order after a write.
+    f.data[f.key][0].learningSheet=reordered;
+    ui.button('Select all new suggestions').click(); ui.button('Add selected to sheet').click(); await settle();
+    assert.equal(ui.editor.node.querySelectorAll('.learning-entry').length,3);
+    assert.equal(ui.input('English meaning 1').value,'My edited meaning');
+    assert.equal(ui.input('English meaning 2').value,'');
+    assert.match(ui.editor.node.textContent,/Review remains off/);
+    assert.equal(f.messages.some(m=>m.type==='learning-sheet'),false);
+    ui.button('Save study sheet').click(); await settle();
+    const saved=f.data[f.key][0];
+    assert.equal(saved.learningSheet.entries[0].id,original.learningSheet.entries[0].id);
+    assert.equal(saved.learningSheet.entries[0].card.id,original.learningSheet.entries[0].card.id);
+    assert.equal(saved.learningSheet.entries[1].card.enabled,false);
+    assert.equal(saved.note,original.note); assert.deepEqual(saved.review,original.review); assert.deepEqual(saved.anchor,original.anchor);
+  }finally{ui.editor.dispose();ui.w.close();}
+});
+test('discovery refuses old helpers, cancels on collapse and rejects stale source/manual edits before adding', async()=>{
+  const f=fixture(); f.data[f.key][0].anchor.exact="I'm flat out, but I'll give it a go.";
+  let ports=discoveryPorts(f,{capable:false}), ui=f.open();
+  try{
+    ui.editor.node.open=true; await settle(); ui.button('Find useful language').click(); await settle();
+    assert.equal(ports.pending.length,0); assert.match(ui.editor.node.textContent,/repair a model/);
+    ports=discoveryPorts(f);
+    ui.button('Find useful language').click(); await settle();
+    ui.editor.node.open=false; await settle(); assert.equal(ports.pending[0].disconnected,true);
+    ports.finish(ports.pending[0],['flat out']); await settle();
+    assert.equal(ui.editor.node.querySelectorAll('.discovery-candidate').length,0);
+    ui.editor.node.open=true; await settle(); ui.button('Find useful language').click(); await settle();
+    ports.finish(ports.pending[1],['flat out','give it a go']); await settle();
+    ui.button('Select all new suggestions').click();
+    f.data[f.key][0].note='Changed elsewhere';
+    ui.button('Add selected to sheet').click(); await settle();
+    assert.match(ui.editor.node.textContent,/saved source or sheet changed/);
+    assert.equal(ui.editor.node.querySelectorAll('.learning-entry').length,0);
+    ui.editor.update(f.data[f.key][0]); ui.button('Find useful language').click(); await settle();
+    ports.finish(ports.pending[2],['flat out']); await settle();
+    ui.button('Select all new suggestions').click(); ui.button('Add expression').click(); await settle();
+    ui.edit('English expression 1','My manual entry');
+    ui.button('Add selected to sheet').click(); await settle();
+    assert.equal(ui.editor.node.querySelectorAll('.learning-entry').length,1);
+    assert.equal(ui.input('English expression 1').value,'My manual entry');
+    assert.match(ui.editor.node.textContent,/sheet or source changed after discovery/);
+  }finally{ui.editor.dispose();ui.w.close();}
 });

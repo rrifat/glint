@@ -549,6 +549,49 @@ try {
     console.log("PASS: combined sheet, three independent cards, saved edits/IDs preserved on rebuild, review reveal/event and format 6 export.");
 
   }
+  if (process.argv.includes("--discovery")) {
+    await evaluate(panel, "[...document.querySelectorAll('button')].find(button=>button.textContent==='Sources').click()");
+    const discoveryText = "I'll pop round after work. If you're tied up, we can catch up tomorrow.";
+    await evaluate(source, `(()=>{const p=document.createElement('p');p.textContent=${JSON.stringify(discoveryText)};document.body.append(p)})()`);
+    const discoveryRow = { ...row, context: undefined, id: "language-discovery-smoke", note: "Preserved discovery note", anchor: { ...row.anchor, exact: discoveryText, end: discoveryText.length } };
+    assert.equal((await send({ type: "save", conversation: row.conversation, annotation: discoveryRow })).ok, true);
+    await until(()=>evaluate(panel, `(()=>{globalThis.discoveryCard=[...document.querySelectorAll('.highlight-card')].find(card=>card.querySelector('.quote').textContent===${JSON.stringify(discoveryText)});return !!discoveryCard})()`));
+    await evaluate(panel, "discoveryCard.querySelector('.editor').open=true");
+    await until(()=>evaluate(panel, "!!discoveryCard.querySelector('.learning-editor')"));
+    await evaluate(panel, "discoveryCard.querySelector('.learning-editor').open=true");
+    const discoveryClick = text => evaluate(panel, `[...discoveryCard.querySelectorAll('.learning-editor button')].find(button=>button.textContent===${JSON.stringify(text)}).click()`);
+    await discoveryClick("Add expression");
+    await until(()=>evaluate(panel,"discoveryCard.querySelectorAll('.learning-entry').length===1"));
+    await evaluate(panel, `(()=>{for(const [label,value] of [['English expression 1','pop round'],['Usage notes 1','Keep my edited usage note']]){const input=discoveryCard.querySelector('[aria-label="'+label+'"]');input.value=value;input.dispatchEvent(new Event('input',{bubbles:true}))}})()`);
+    await discoveryClick("Save study sheet");
+    const savedDiscovery = () => evaluate(panel, `(async()=> (await chrome.storage.local.get(${JSON.stringify(key)}))[${JSON.stringify(key)}].find(row=>row.id==='language-discovery-smoke'))()`);
+    await until(async()=> (await savedDiscovery()).learningSheet?.entries.length===1);
+    const originalEntry=(await savedDiscovery()).learningSheet.entries[0];
+    await discoveryClick("Model settings"); await discoveryClick("Enable local AI");
+    await until(()=>evaluate(panel,"(async()=> (await chrome.storage.local.get('glint-local-recall-enabled-v1'))['glint-local-recall-enabled-v1']===true)()"));
+    await evaluate(panel,"discoveryCard.querySelector('.learning-ai').open=false");
+    const started=Date.now(); await discoveryClick("Find useful language");
+    await until(()=>evaluate(panel,"discoveryCard.querySelectorAll('.discovery-candidate').length>=2"),40000);
+    const suggestions=await evaluate(panel,"[...discoveryCard.querySelectorAll('.discovery-candidate label strong')].map(node=>node.textContent)");
+    assert.equal((await savedDiscovery()).learningSheet.entries.length,1);
+    assert.ok(suggestions.every(expression=>discoveryText.includes(expression)));
+    await screenshots("language-discovery");
+    await discoveryClick("Select all new suggestions"); await discoveryClick("Add selected to sheet");
+    await until(()=>evaluate(panel,`discoveryCard.querySelectorAll('.learning-entry').length===${suggestions.length+1}`));
+    await discoveryClick("Save study sheet");
+    await until(async()=> (await savedDiscovery()).learningSheet.entries.length===suggestions.length+1);
+    const discovered=await savedDiscovery();
+    assert.deepEqual(discovered.learningSheet.entries[0],originalEntry);
+    assert.equal(discovered.learningSheet.entries.slice(1).every(entry=>!entry.card.enabled && !entry.englishMeaning && !entry.example),true);
+    assert.deepEqual(discovered.anchor,discoveryRow.anchor); assert.equal(discovered.note,discoveryRow.note);
+    assert.deepEqual(discovered.review,discoveryRow.review);
+    assert.equal(discovered.learningSheet.entries[1].provenance.expression.model,"Qwen3-0.6B Q8_0 / discovery-v1");
+    await command("Page.reload",{},panel);
+    await until(()=>evaluate(panel,`!![...document.querySelectorAll('.highlight-card')].find(card=>card.querySelector('.quote').textContent===${JSON.stringify(discoveryText)})`));
+    assert.equal((await savedDiscovery()).learningSheet.entries.length,suggestions.length+1);
+    console.log(JSON.stringify({ discoveryDurationMs:Date.now()-started,suggestions }));
+    console.log("PASS: real language discovery from an ordinary passage, multi-select addition preserving edits/IDs, explicit save/reload and opt-in review.");
+  }
   console.log(
     JSON.stringify(
       {

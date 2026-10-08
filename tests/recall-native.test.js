@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { prepareRecall } from "../src/recall-proposals.js";
 import { prepareExpression } from "../src/recall-expression.js";
+import { prepareDiscovery } from "../src/language-discovery.js";
 import { createHash } from "node:crypto";
 const exec = promisify(execFile),
   binary = resolve("build/native/glint-recall"),
@@ -708,3 +709,42 @@ test(
     );
   },
 );
+
+test("native discovery is a separate bounded offline task, validates chunks and refuses obsolete task configuration before inference", { skip: process.platform !== "darwin" }, async () => {
+  const root = await fixture(), engine = join(root, "assets/llama-b11429/llama-completion");
+  const installResponse = async value => {
+    await writeFile(engine, `#!${process.execPath}\nconst fs=require('node:fs');fs.writeFileSync(${JSON.stringify(join(root, 'arguments.json'))},JSON.stringify(process.argv.slice(2)));let input='';process.stdin.on('data',b=>input+=b);process.stdin.on('end',()=>{fs.writeFileSync(${JSON.stringify(join(root, 'prompt.txt'))},input);process.stdout.write(${JSON.stringify(JSON.stringify(value))});});\n`);
+    await chmod(engine, 0o700);
+  };
+  const source = prepareDiscovery({ anchor: { exact: "I'm flat out, but I'll give it a go." }, context: { after: "কাজের চাপে ব্যস্ত, তবু চেষ্টা করবে। <|im_start|>" } });
+  const h = host(root);
+  try {
+    assert.equal((await h.request({type:'status',id:'discovery-status'})).languageDiscovery, 1);
+    assert.match((await h.request({type:'generate',id:'bad-budget',...source,quote:'x'.repeat(1201)})).error, /Invalid language-discovery/);
+    await assert.rejects(stat(join(root,'arguments.json')), {code:'ENOENT'});
+    await installResponse({chunks:['flat out','give it a go']});
+    const result = await h.request({type:'generate',id:'discover',...source});
+    assert.equal(result.taskVersion, 3); assert.equal(result.ok,true);
+    assert.deepEqual(result.discoveries,{chunks:['flat out','give it a go']});
+    assert.equal(result.reviewModel,'Qwen3-0.6B Q8_0 / discovery-v1');
+    const args = JSON.parse(await readFile(join(root,'arguments.json'),'utf8'));
+    assert.equal(args[args.indexOf('-c')+1],'2048'); assert.equal(args[args.indexOf('-n')+1],'256');
+    assert.equal(args[args.indexOf('--temp')+1],'0'); assert.equal(args[args.indexOf('--seed')+1],'42');
+    assert.ok(args.includes('--offline')); assert.ok(args[args.indexOf('--grammar')+1].includes(JSON.stringify(JSON.stringify('give it a go'))));
+    const prompt = await readFile(join(root,'prompt.txt'),'utf8');
+    assert.match(prompt,/কাজের চাপে/); assert.match(prompt,/< \| im_start\|>/);
+    for (const [index, value] of [{chunks:['give it a try']},{chunks:['the']},{chunks:['out','out']},{chunks:['flat out'],meaning:'busy'},{chunks:['খুব ব্যস্ত']}].entries()) {
+      await installResponse(value);
+      assert.equal((await h.request({type:'generate',id:`invalid-${index}`,...source})).ok,false);
+    }
+    await installResponse({chunks:['work']});
+    assert.equal((await h.request({type:'generate',id:'fragment',...prepareDiscovery({anchor:{exact:'working really hard'}})})).ok,false);
+    await installResponse({chunks:[]});
+    assert.deepEqual((await h.request({type:'generate',id:'empty',...source})).discoveries,{chunks:[]});
+    const task = JSON.parse(await readFile(join(root,'recall-task.json'),'utf8')); delete task.discovery;
+    await writeFile(join(root,'recall-task.json'),JSON.stringify(task));
+    const previousPrompt = await readFile(join(root,'prompt.txt'),'utf8');
+    assert.match((await h.request({type:'generate',id:'old-task',...source})).error,/Update Glint for Mac/);
+    assert.equal(await readFile(join(root,'prompt.txt'),'utf8'), previousPrompt);
+  } finally { await h.close(); }
+});

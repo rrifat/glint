@@ -63,7 +63,7 @@ const sdk = execFileSync("xcrun", ["--show-sdk-path"], {
 const hostArchitecture = process.arch === "arm64" ? "arm64" : "x86_64";
 for (const [name, inputs] of [
   ["glint-sync", ["native/GlintSync.swift"]],
-  ["glint-recall", ["native/RecallModels.swift", "native/ExpressionRecall.swift", "native/RecallHost.swift"]],
+  ["glint-recall", ["native/RecallModels.swift", "native/ExpressionRecall.swift", "native/LanguageDiscovery.swift", "native/RecallHost.swift"]],
   [
     "GlintSetup",
     [

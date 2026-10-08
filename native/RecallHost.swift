@@ -62,12 +62,14 @@ final class RecallHost {
                 if type == "models" {
                     send(["id": id, "ok": true, "protocol": 1, "taskVersion": 1, "modelManager": 1,
                         "expressionRecall": 1,
+                        "languageDiscovery": 1,
                         "models": store.rows(), "selectedModel": try store.selectedID() as Any? ?? NSNull()])
                 } else {
                     if let value = message["modelId"], !(value is String) { throw RecallFailure(message: "Invalid local model.") }
                     let model = try store.resolve(message["modelId"] as? String)
                     send(["id": id, "ok": true, "protocol": 1, "taskVersion": 1, "modelManager": 1,
                         "expressionRecall": 1,
+                        "languageDiscovery": 1,
                         "model": model.model, "modelId": model.id, "reviewModel": model.reviewModel,
                         "modelBytes": model.bytes])
                 }
@@ -102,12 +104,14 @@ final class RecallHost {
     func generate(_ message: [String: Any], id: String) throws -> [String: Any] {
         let taskVersion = message["taskVersion"] as? Int ?? 0
         let expression = taskVersion == 2
+        let discovery = taskVersion == 3
+        let structured = expression || discovery
         let passage = message["passage"] as? String ?? ""
         let candidates = message["candidates"] as? [[String: Any]] ?? []
-        guard expression || taskVersion == 1 && passage.utf16.count <= 1200 && (1...12).contains(candidates.count)
+        guard structured || taskVersion == 1 && passage.utf16.count <= 1200 && (1...12).contains(candidates.count)
         else { throw RecallFailure(message: "Invalid local recall source.") }
         let source = passage as NSString
-        for c in expression ? [] : candidates {
+        for c in structured ? [] : candidates {
             guard let start = c["start"] as? Int, let end = c["end"] as? Int,
                 start >= 0, end > start, end <= source.length,
                 let text = c["text"] as? String, !text.isEmpty, text.utf16.count <= 60,
@@ -140,12 +144,13 @@ final class RecallHost {
             "\($0.offset): \(escaped($0.element["text"] as! String))"
         }.joined(separator: "\n")
         let request = expression ? try ExpressionRequest.prepare(message, task: task) : nil
-        let content = request?.content ?? "\(instruction)\nSOURCE:\n\(escaped(passage))\nCANDIDATES:\n\(choices)"
+        let discoveryRequest = discovery ? try DiscoveryRequest.prepare(message, task: task) : nil
+        let content = discoveryRequest?.content ?? request?.content ?? "\(instruction)\nSOURCE:\n\(escaped(passage))\nCANDIDATES:\n\(choices)"
         let prompt =
-            "<|im_start|>system\n\(request?.system ?? system)<|im_end|>\n<|im_start|>user\n\(content)<|im_end|>\n<|im_start|>assistant\n" + (model.template == "qwen3" ? "<think>\n\n</think>\n\n" : "")
+            "<|im_start|>system\n\(discoveryRequest?.system ?? request?.system ?? system)<|im_end|>\n<|im_start|>user\n\(content)<|im_end|>\n<|im_start|>assistant\n" + (model.template == "qwen3" ? "<think>\n\n</think>\n\n" : "")
         let grammar =
-            request == nil ? "root ::= "
-            + (candidates.indices.map { "\"\($0)\"" } + ["\"NONE\""]).joined(separator: " | ") : request!.grammar
+            discoveryRequest?.grammar ?? (request == nil ? "root ::= "
+            + (candidates.indices.map { "\"\($0)\"" } + ["\"NONE\""]).joined(separator: " | ") : request!.grammar)
         let process = Process()
         let input = Pipe()
         let stdout = Pipe()
@@ -153,12 +158,12 @@ final class RecallHost {
         process.arguments = [
             "-m", store.modelFile(model).path,
             "--offline", "--device", "none", "-ngl", "0", "-t", "2", "-tb", "2",
-            "--poll", "0", "--poll-batch", "0", "--prio", "-1", "-c", expression ? "2048" : "1024", "-b", "256", "-ub",
+            "--poll", "0", "--poll-batch", "0", "--prio", "-1", "-c", structured ? "2048" : "1024", "-b", "256", "-ub",
             "128",
             "--no-repack", "--no-conversation", "--no-display-prompt", "--no-escape", "--no-warmup",
             // This completion executable prints its answer through the logger;
             // --log-disable suppresses stdout too. Discard stderr separately.
-            "--no-context-shift", "--simple-io", "-n", request?.tokens ?? "8", "--temp", request?.temperature ?? "0", "--seed", expression ? String(arc4random_uniform(2147483647)) : "42",
+            "--no-context-shift", "--simple-io", "-n", discovery ? "256" : request?.tokens ?? "8", "--temp", request?.temperature ?? "0", "--seed", expression ? String(arc4random_uniform(2147483647)) : "42",
             "--top-k", "20", "--top-p", "0.9", "--min-p", "0",
             "--grammar", grammar, "-f", "/dev/stdin",
         ]
@@ -206,7 +211,7 @@ final class RecallHost {
         var bytes = Data()
         while let chunk = try stdout.fileHandleForReading.read(upToCount: 1024), !chunk.isEmpty {
             bytes.append(chunk)
-            if bytes.count > (expression ? 8192 : 4096) {
+            if bytes.count > (structured ? 8192 : 4096) {
                 throw RecallFailure(message: "The local model returned an invalid response.")
             }
         }
@@ -229,6 +234,11 @@ final class RecallHost {
             String(data: bytes, encoding: .utf8)?.replacingOccurrences(
                 of: "[end of text]", with: ""
             ).trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if discovery {
+            let discoveries = try DiscoveryRequest.result(text, quote: message["quote"] as! String)
+            return ["id": id, "ok": true, "discoveries": discoveries, "protocol": 1, "taskVersion": 3, "modelId": model.id,
+                "reviewModel": model.reviewModel.replacingOccurrences(of: "source-gap-v2", with: "discovery-v1")]
+        }
         if expression {
             let draft = try ExpressionRequest.result(text, quote: message["quote"] as! String,
                 exampleRequired: (message["options"] as? [String: Any])?["detail"] as? String == "example")

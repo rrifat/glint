@@ -14,6 +14,8 @@ import {
   learningMarkdown,
 } from "./learning-data.js";
 import { makeRecallModelPicker } from "./recall-model-ui.js";
+import { makeLanguageDiscovery } from "./language-discovery-ui.js";
+import { addDiscoveredEntries, discoveryState } from "./language-discovery.js";
 import { nativeRecall } from "./recall-native.js";
 import {
   prepareExpression,
@@ -111,6 +113,7 @@ export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
     status.textContent = error.message;
   };
   const stop = () => {
+    discovery.cancel();
     controller?.abort();
     controller = null;
     observer?.disconnect();
@@ -554,6 +557,7 @@ export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
     }
   });
   function reset() {
+    discovery.clear();
     clearProposals();
     ++draftVersion;
     sheet = clone(row.learningSheet ?? null);
@@ -811,16 +815,32 @@ export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
       cancel.hidden = true;
     }
   });
+  const discovery = makeLanguageDiscovery({
+    row: () => row,
+    sheet: () => sheet,
+    modelId: () => ensureModels().id(),
+    openSettings: () => { ai.open = true; },
+    add: async (candidates, model, revision) => {
+      const captured = serial(sheet);
+      const next = await addDiscoveredEntries(row, sheet, candidates, model);
+      if (disposed || serial(sheet) !== captured || await sourceRevision(row) !== revision || serial(sheet) !== captured)
+        throw new Error("Your source or sheet changed. Your edits are preserved; find useful language again.");
+      sheet = next.sheet;
+      clearProposals(); touch(); render();
+      return next.added;
+    },
+  });
   node.append(
     summary,
     element("p", {
       className: "muted",
-      text: "An optional tool for vocabulary, expressions and usage. Keep several expressions in one study sheet. Build from explicit expression = meaning pairs or add entries yourself; missing details stay unfilled. Save the sheet separately and choose which expressions to review.",
+      text: "Collect useful vocabulary, phrases and conversational chunks in one sheet. Find useful language in ordinary passages, build from expression = meaning pairs, or add entries yourself. Missing meanings and examples stay unfilled. Save the sheet separately and choose what to review.",
     }),
     build,
     add,
     status,
     source,
+    discovery.node,
     list,
     proposals,
     enable,
@@ -867,12 +887,13 @@ export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
       disposed = true;
       stop();
       models?.dispose();
+      discovery.dispose();
     },
     update(next) {
       const clean = !changed(),
-        sheetChanged = serial(row.learningSheet) !== serial(next.learningSheet);
+        sheetChanged = discoveryState(row.learningSheet) !== discoveryState(next.learningSheet);
       if (
-        serial(row.learningSheet) !== serial(next.learningSheet) ||
+        sheetChanged ||
         serial([
           row.anchor.exact,
           row.context,
@@ -889,6 +910,10 @@ export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
           ])
       )
         stop();
+      // Preserve the wire revision check while ignoring transport-only key order.
+      // Never rebase a restored draft against genuinely different saved data.
+      if (!sheetChanged && discoveryState(JSON.parse(expected)) === discoveryState(next.learningSheet))
+        expected = serial(next.learningSheet);
       row = next;
       renderSource();
       if (clean && sheetChanged && !node.contains(document.activeElement)) {

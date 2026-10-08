@@ -64,6 +64,18 @@ Rebuilds show field proposals for approval and preserve manual edits/card IDs. L
 
 Sheets/card history use JSON backup format 6; formats 1–5 remain readable. For Mac sharing, update **Glint for Mac → Set up browsers** and all connected Glint extensions before syncing sheets. Older helpers refuse them while pending changes stay local. Model weights need no new download. See [implementation plan](docs/study-sheet-implementation-plan.md).
 
+### Experimental language discovery
+
+For ordinary passages without marked expression–meaning pairs, open **Edit highlight → Learn English → Find useful language**. **Model settings** opens the existing local model/AI controls. Enable local AI explicitly, then request discovery. Update Glint for Mac and choose **Manage models → Repair** to install the discovery helper/task using existing weights; an older helper reports an update instruction before inference.
+
+Discovery proposes up to six exact English chunks from the highlight, using saved English/Bangla neighbouring context. Each suggestion shows its original sentence or excerpt and character range. Repeated occurrences remain distinct so you can choose their situations. Select suggestions individually or choose **Select all new suggestions → Add selected to sheet**, then **Save study sheet**. Existing entries, edits and schedules are preserved; already-recorded occurrences are unavailable for re-addition. New entries leave meanings/examples empty and review off. There is no automatic translation, regional/frequency classification, invented conversational example or derived pattern in this increment.
+
+Prototype limits: highlight up to 1,200 UTF-16 units, saved context up to 300 on each side, six model chunks of up to eight words/120 units and twelve displayed occurrences. Oversized/invalid sources or results are refused visibly. No live-page or full-library reads. Accept rechecks saved source/sheet and local edits; cancellation, model changes, collapse or disposal stop pending work. Accepted chunk fields record the actual selecting model; literal source references remain attached. Existing sheet/backup/sync formats are unchanged.
+
+The discovery usefulness gate **failed**: Qwen3 returned suggestions in 4/10 positive development cases, while Qwen2.5 returned none. Both handled the two negative cases safely. Returned chunks were source-exact, but several were whole conversational clauses and clear everyday idioms/frames were often missed. This is a testable experimental prototype, not dependable automatic language extraction. [Raw outputs and manual assessment](docs/evaluations/language-discovery-results.json). Stronger-model evaluation and held-out language-quality checks remain pending.
+
+Reproduce discovery evaluation with `node scripts/evaluate-language-discovery.js /path/to/verified-native-assets /private/tmp/discovery-results.json`. Add `--discovery` to `scripts/browser-recall-smoke.js` to check the real discovery/select/add/save/reload flow with a disposable profile and existing cached model.
+
 ## Highlight controls
 
 The floating toolbox is a compact dark toolbar with four common colours immediately available. The selected colour has a ring and check mark; **More colours** opens the remaining presets, saved colours and custom controls.
