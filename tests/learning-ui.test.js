@@ -299,6 +299,7 @@ test("batch AI suggestions keep finished proposals on cancellation, require fiel
     await settle();
     assert.equal(ports.length, 1);
     assert.equal(ports[0].message.quote, "What remains to be done?");
+    assert.equal(ports[0].message.targetExpression, ports[0].message.quote);
     ports[0].reply({
       modelId: "qwen3-0.6b-q8",
       reviewModel: "Qwen3-0.6B Q8_0 / expression-v1",
@@ -346,6 +347,136 @@ test("batch AI suggestions keep finished proposals on cancellation, require fiel
     ui.editor.dispose();
     ui.w.close();
   }
+});
+
+const externalReply = (request, entries) => JSON.stringify({ version: 1,
+  requestId: request.requestId, sourceRevision: request.sourceRevision,
+  sheetRevision: request.sheetRevision, entries });
+const externalEntry = (expression, extra = {}) => ({ entryId: "", expression,
+  occurrence: 0, englishMeaning: "", banglaMeaning: "", example: "", notes: "", ...extra });
+const requestJSON = (ui) => JSON.parse(ui.input("Learning request to copy").value.split("SOURCE JSON:\n")[1]);
+function approveExternal(ui, fields) {
+  for (const [expression, keys] of fields) for (const key of keys) {
+    const input = ui.input(`Approve ${key} for ${expression}`);
+    input.checked = true; input.dispatchEvent(new ui.w.Event("change"));
+  }
+}
+test("external assistant request/response survives closing the popup, enriches several entries with field approval and keeps manual work/cards", async () => {
+  const f = fixture();
+  f.data[f.key][0].learningSheet = await buildLearningSheet(f.data[f.key][0]);
+  const original = structuredClone(f.data[f.key][0]);
+  let ui = f.open();
+  try {
+    await settle();
+    ui.edit("Usage notes 2", "Keep my unsaved note");
+    await settle();
+    ui.editor.node.querySelector(".learning-exchange").open = true;
+    await settle();
+    ui.button("Prepare learning request").click(); await settle();
+    const request = requestJSON(ui);
+    assert.equal(request.existingEntries.length, 3);
+    const response = externalReply(request, request.existingEntries.map((entry, index) => externalEntry(entry.expression, {
+      entryId: entry.entryId, englishMeaning: ["What tasks are still unfinished", "Make a feature function correctly", "A small model that uses few computing resources"][index],
+      example: ["What remains to be done before we leave?", "I need to get a feature working before Friday.", "We used a lightweight model for the app."][index],
+    })));
+    ui.edit("AI assistant or model used", "My chosen assistant");
+    ui.edit("AI assistant JSON response", response); await settle();
+    ui.editor.dispose(); ui.w.close(); ui = f.open(); await settle();
+    assert.equal(ui.input("Usage notes 2").value, "Keep my unsaved note");
+    ui.editor.node.querySelector(".learning-exchange").open = true; await settle();
+    assert.equal(ui.input("AI assistant JSON response").value, response);
+    assert.equal(requestJSON(ui).requestId, request.requestId);
+    ui.button("Preview assistant suggestions").click(); await settle();
+    assert.equal(ui.editor.node.querySelectorAll(".learning-proposal").length, 3);
+    assert.equal(ui.input("English meaning 2").value, "");
+    assert.equal(ui.editor.node.querySelectorAll(".learning-proposal input:checked").length, 0);
+    approveExternal(ui, request.existingEntries.map((entry) => [entry.expression, ["englishMeaning", "example"]]));
+    ui.button("Apply approved changes").click(); await settle();
+    assert.equal(ui.input("English meaning 2").value, "Make a feature function correctly");
+    assert.equal(ui.input("Usage notes 2").value, "Keep my unsaved note");
+    ui.button("Save study sheet").click(); await settle();
+    const saved = f.data[f.key][0];
+    assert.equal(saved.learningSheet.entries.length, 3);
+    assert.deepEqual(Array.from(saved.learningSheet.entries, (entry) => entry.card.id), original.learningSheet.entries.map((entry) => entry.card.id));
+    assert.equal(saved.learningSheet.entries[2].provenance.englishMeaning.model, "External AI (unverified): My chosen assistant");
+    assert.equal(saved.learningSheet.entries[1].provenance.banglaMeaning.kind, "source");
+    assert.deepEqual(saved.review, original.review); assert.equal(saved.note, original.note);
+    assert.deepEqual(saved.anchor, original.anchor);
+  } finally { ui.editor.dispose(); ui.w.close(); }
+});
+test("external assistant creates several new source-bound entries with review off; no model setup, permission or remote connection", async () => {
+  const f = fixture(); f.data[f.key][0].anchor.exact = "I'm flat out, but I'll give it a go.";
+  const ui = f.open();
+  try {
+    await settle(); ui.button("Prepare learning request").click(); await settle();
+    const request = requestJSON(ui);
+    ui.edit("AI assistant JSON response", externalReply(request, [
+      externalEntry("flat out", { englishMeaning: "extremely busy", banglaMeaning: "খুব ব্যস্ত", example: "I've been flat out all morning." }),
+      externalEntry("give it a go", { englishMeaning: "try something", example: "I'll give it a go tomorrow.", notes: "<img src=x onerror=alert(1)>" }),
+    ]));
+    ui.button("Preview assistant suggestions").click(); await settle();
+    assert.equal(ui.editor.node.querySelector("img"), null);
+    assert.match(ui.editor.node.textContent, /<img src=x/);
+    assert.equal(ui.editor.node.querySelectorAll(".learning-entry").length, 0);
+    approveExternal(ui, [["flat out", ["englishMeaning"]]]);
+    ui.button("Apply approved changes").click(); await settle();
+    assert.match(ui.editor.node.textContent, /Select the English expression/);
+    assert.equal(ui.editor.node.querySelectorAll(".learning-entry").length, 0);
+    approveExternal(ui, [["flat out", ["expression", "englishMeaning", "banglaMeaning", "example"]], ["give it a go", ["expression", "englishMeaning"]]]);
+    ui.button("Apply approved changes").click(); await settle();
+    assert.equal(ui.editor.node.querySelectorAll(".learning-entry").length, 2);
+    assert.equal(ui.input("Usage example 2").value, "");
+    ui.button("Save study sheet").click(); await settle();
+    const entries = f.data[f.key][0].learningSheet.entries;
+    assert.equal(entries.every((entry) => !entry.card.enabled), true);
+    assert.equal(entries[0].source.quote, "flat out");
+    assert.equal(f.data[f.key][0].anchor.exact.slice(entries[0].source.start, entries[0].source.end), "flat out");
+    assert.equal(f.data["glint-local-recall-enabled-v1"], undefined);
+    assert.equal(f.messages.some((message) => message.type === "background-features" && message.capabilities?.localRecall), false);
+  } finally { ui.editor.dispose(); ui.w.close(); }
+});
+test("stale assistant responses and changes after preview cannot overwrite a source or manual study edits", async () => {
+  const f = fixture(); f.data[f.key][0].learningSheet = await buildLearningSheet(f.data[f.key][0]);
+  const ui = f.open();
+  try {
+    await settle(); ui.button("Prepare learning request").click(); await settle();
+    const request = requestJSON(ui), entry = request.existingEntries[0];
+    ui.edit("AI assistant JSON response", externalReply(request, [externalEntry(entry.expression, { entryId: entry.entryId, englishMeaning: "Unfinished tasks" })]));
+    ui.edit("Usage notes 1", "My newer note");
+    ui.button("Preview assistant suggestions").click(); await settle();
+    assert.match(ui.editor.node.textContent, /changed after this request/);
+    assert.equal(ui.editor.node.querySelectorAll(".learning-proposal").length, 0);
+    ui.button("Prepare learning request").click(); await settle();
+    const freshRequest = requestJSON(ui);
+    ui.edit("AI assistant JSON response", externalReply(freshRequest, [externalEntry(entry.expression, { entryId: entry.entryId, englishMeaning: "Unfinished tasks" })]));
+    ui.button("Preview assistant suggestions").click(); await settle();
+    approveExternal(ui, [[entry.expression, ["englishMeaning"]]]);
+    f.data[f.key][0].note = "Changed in another browser";
+    ui.button("Apply approved changes").click(); await settle();
+    assert.equal(ui.input("English meaning 1").value, "");
+    assert.equal(ui.input("Usage notes 1").value, "My newer note");
+    assert.equal(ui.editor.node.querySelectorAll(".learning-proposal").length, 1);
+    ui.button("Clear assistant request and response").click(); await settle();
+    assert.equal(ui.input("AI assistant JSON response").value, "");
+    assert.equal(ui.input("Usage notes 1").value, "My newer note");
+    ui.button("Apply approved changes").click(); await settle();
+    assert.equal(ui.input("English meaning 1").value, "");
+  } finally { ui.editor.dispose(); ui.w.close(); }
+});
+
+test("assistant preparation refuses a recovered older draft after a saved sheet refresh", async () => {
+  const f = fixture(); f.data[f.key][0].learningSheet = await buildLearningSheet(f.data[f.key][0]);
+  const ui = f.open();
+  try {
+    await settle(); ui.edit("Usage notes 1", "My unsaved work");
+    f.data[f.key][0].learningSheet.entries[0].notes = "Saved elsewhere";
+    ui.editor.update(f.data[f.key][0]);
+    ui.button("Prepare learning request").click(); await settle();
+    assert.match(ui.editor.node.textContent, /saved sheet changed elsewhere/);
+    assert.equal(ui.input("Learning request to copy").value, "");
+    assert.equal(ui.input("Usage notes 1").value, "My unsaved work");
+    assert.equal(f.data[f.key][0].learningSheet.entries[0].notes, "Saved elsewhere");
+  } finally { ui.editor.dispose(); ui.w.close(); }
 });
 
 function discoveryPorts(f, { capable = true } = {}) {

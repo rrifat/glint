@@ -15,6 +15,7 @@ import {
 } from "./learning-data.js";
 import { makeRecallModelPicker } from "./recall-model-ui.js";
 import { makeLanguageDiscovery } from "./language-discovery-ui.js";
+import { makeLearningExchange } from "./learning-exchange-ui.js";
 import { addDiscoveredEntries, discoveryState } from "./language-discovery.js";
 import { nativeRecall } from "./recall-native.js";
 import {
@@ -37,6 +38,7 @@ export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
     pending = [],
     proposalRevision,
     proposalBaseline,
+    proposalGuard,
     controller,
     observer,
     disposed = false,
@@ -131,6 +133,7 @@ export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
     stop();
     pending = [];
     proposalRevision = proposalBaseline = undefined;
+    proposalGuard = undefined;
     proposals.replaceChildren();
   };
   function updateCue(entry) {
@@ -359,14 +362,21 @@ export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
       element("h4", { text: "Proposed changes · approve before applying" }),
       element("p", {
         className: "muted",
-        text: "Saved entries and manual edits stay intact. Select the fields you want to add or change.",
+        text: "Saved entries and manual edits stay intact. Select the fields you want to add or change. For a new entry, also select its English expression.",
       }),
     );
     for (const proposal of pending) {
       const old = sheet?.entries.find((e) => e.id === proposal.existingId),
         item = element("article", { className: "learning-proposal" });
       item.append(element("strong", { text: proposal.entry.expression }));
+      if (!old) {
+        const { start, end } = proposal.entry.source;
+        item.append(element("p", { className: "muted",
+          text: `Source: ${row.anchor.exact.slice(Math.max(0, start - 60), end + 60)} · characters ${start}–${end}` }));
+      }
       proposal.approval ||= new Set();
+      const fieldLabel = { expression: "English expression", englishMeaning: "English meaning",
+        banglaMeaning: "Bangla meaning", example: "Usage example", notes: "Usage notes" };
       for (const f of learningFields) {
         if (!proposal.entry[f] || proposal.entry[f] === old?.[f]) continue;
         const input = element("input", {
@@ -385,7 +395,7 @@ export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
         label.append(
           input,
           element("span", {
-            text: `${f}: ${old?.[f] || "Not filled"} → ${proposal.entry[f]}${proposal.entry.provenance[f].kind === "model" ? ` · AI: ${proposal.entry.provenance[f].model}` : " · saved source"}`,
+            text: `${fieldLabel[f]}: ${old?.[f] || "Not filled"} → ${proposal.entry[f]}${proposal.entry.provenance[f].kind === "model" ? ` · AI: ${proposal.entry.provenance[f].model}` : " · saved source"}`,
           }),
         );
         item.append(label);
@@ -397,10 +407,19 @@ export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
         text: "Apply approved changes",
         className: "primary",
         on: {
-          click: () => {
+          click: async () => {
+            if (proposalGuard) {
+              const captured = pending;
+              try { await proposalGuard(); } catch (e) { report(e); return; }
+              if (disposed || pending !== captured) return;
+            }
             if (serial(sheet) !== proposalBaseline) {
               status.textContent =
                 "Your sheet changed after these proposals were shown. Your edits are preserved; rebuild or generate new proposals.";
+              return;
+            }
+            if (pending.some((p) => !p.existingId && p.approval.size && !p.approval.has("expression"))) {
+              status.textContent = "Select the English expression for each new entry before applying its fields. Nothing was applied.";
               return;
             }
             const additions = pending.filter(
@@ -411,13 +430,15 @@ export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
                 "A sheet supports 32 entries. Split this source; nothing was dropped.";
               return;
             }
+            const next = clone(sheet || { version: 1, sourceRevision: proposalRevision,
+              updatedAt: Date.now(), entries: [] });
             for (const p of pending) {
               if (!p.approval.size) continue;
-              let entry = sheet.entries.find((e) => e.id === p.existingId);
+              let entry = next.entries.find((e) => e.id === p.existingId);
               if (!entry) {
                 if (!p.approval.has("expression")) continue;
                 entry = emptyEntry(p.entry.expression, p.entry.source);
-                sheet.entries.push(entry);
+                next.entries.push(entry);
               }
               for (const f of p.approval) {
                 entry[f] = p.entry[f];
@@ -433,7 +454,8 @@ export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
               entry.card.answer = entry.expression;
               entry.card.updatedAt = Date.now();
             }
-            if (proposalRevision) sheet.sourceRevision = proposalRevision;
+            if (proposalRevision) next.sourceRevision = proposalRevision;
+            try { sheet = validateLearningSheet(next); } catch (e) { report(e); return; }
             clearProposals();
             touch();
             render();
@@ -592,7 +614,7 @@ export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
     element("summary", { text: "Experimental AI suggestions" }),
     element("p", {
       className: "muted",
-      text: "These small models failed our usefulness checks. Suggestions may be wrong. Source entries work without AI; accept individual fields only after checking them.",
+      text: "Local models have not passed our learning-quality checks, including larger-model trials. Use them for experiments; check each suggestion. Use your AI assistant above to try another model for the whole sheet.",
     }),
   );
   let models;
@@ -762,6 +784,7 @@ export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
               type: "generate",
               taskVersion: 2,
               quote: prepared.quote,
+              targetExpression: prepared.targetExpression,
               context: prepared.context,
               options: prepared.options,
               ...(modelId ? { modelId } : {}),
@@ -830,6 +853,17 @@ export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
       return next.added;
     },
   });
+  const exchange = makeLearningExchange({
+    row: () => row, sheet: () => sheet,
+    expectedSheet: () => expected,
+    stage: (suggestions, revision, guard) => {
+      clearProposals();
+      pending = suggestions;
+      proposalRevision = suggestions.length ? revision : undefined;
+      proposalGuard = guard;
+      showProposals();
+    },
+  });
   node.append(
     summary,
     element("p", {
@@ -840,6 +874,7 @@ export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
     add,
     status,
     source,
+    exchange.node,
     discovery.node,
     list,
     proposals,
@@ -888,6 +923,7 @@ export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
       stop();
       models?.dispose();
       discovery.dispose();
+      exchange.dispose();
     },
     update(next) {
       const clean = !changed(),

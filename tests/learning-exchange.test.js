@@ -1,0 +1,183 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { webcrypto } from "node:crypto";
+import {
+  prepareLearningExchange,
+  readLearningResponse,
+  checkExchangeState,
+} from "../src/learning-exchange.js";
+import { buildLearningSheet } from "../src/learning-data.js";
+globalThis.crypto ??= webcrypto;
+const row = {
+  id: "highlight",
+  conversation: "web:private",
+  url: "https://private.example/sensitive",
+  note: "Private diary note",
+  anchor: {
+    exact:
+      "turned down = rejected an offer\nShe turned down the music. Let's play it by ear.",
+  },
+  context: {
+    heading: "Useful expressions",
+    before: "ব্যাখ্যা",
+    after: "The baby was sleeping, so she reduced the volume.",
+  },
+};
+const item = (expression, extra = {}) => ({
+  entryId: "",
+  expression,
+  occurrence: 0,
+  englishMeaning: "a meaning",
+  banglaMeaning: "",
+  example: "",
+  notes: "",
+  ...extra,
+});
+const response = (receipt, entries) =>
+  JSON.stringify({
+    version: 1,
+    requestId: receipt.requestId,
+    sourceRevision: receipt.sourceRevision,
+    sheetRevision: receipt.sheetRevision,
+    entries,
+  });
+test("learning exchange includes one source/context and all entries, omits private notes/URLs, binds requests to source and sheet", async () => {
+  const sheet = await buildLearningSheet(row);
+  const { receipt, prompt } = await prepareLearningExchange(
+    row,
+    sheet,
+    "Natural daily usage",
+  );
+  assert.ok(prompt.includes(row.anchor.exact.replaceAll("\n", "\\n")));
+  assert.match(prompt, /ব্যাখ্যা/);
+  assert.ok(prompt.includes(sheet.entries[0].id));
+  assert.ok(!prompt.includes(row.note));
+  assert.ok(!prompt.includes(row.url));
+  await checkExchangeState(receipt, row, sheet);
+  await assert.rejects(
+    checkExchangeState(receipt, { ...row, note: "Edited" }, sheet),
+    /changed/,
+  );
+  const edited = structuredClone(sheet);
+  edited.entries[0].notes = "My edit";
+  await assert.rejects(checkExchangeState(receipt, row, edited), /changed/);
+  const reordered = Object.fromEntries(Object.entries(sheet).reverse());
+  await checkExchangeState(receipt, row, reordered);
+  const reopened = await prepareLearningExchange(row, reordered, "", receipt);
+  assert.equal(reopened.prompt, prompt);
+});
+test("batch response preserves existing IDs and cards, binds repeated new expressions to the selected occurrence and marks unverified provenance", async () => {
+  const sheet = await buildLearningSheet(row),
+    original = structuredClone(sheet);
+  sheet.entries[0].notes = "Keep my note";
+  sheet.entries[0].card.enabled = true;
+  const { receipt } = await prepareLearningExchange(row, sheet);
+  const proposed = readLearningResponse(
+    response(receipt, [
+      item("turned down", {
+        entryId: sheet.entries[0].id,
+        englishMeaning: "refused an offer",
+        example: "She turned down the offer.",
+      }),
+      item("turned down", {
+        occurrence: 1,
+        englishMeaning: "reduced the volume",
+        example: "She turned down the radio.",
+        banglaMeaning: "আওয়াজ কমিয়েছে",
+      }),
+      item("play it by ear", {
+        englishMeaning: "decide as the situation develops",
+        example: "We can play it by ear.",
+      }),
+    ]),
+    receipt,
+    row,
+    sheet,
+    "A model I chose",
+  );
+  assert.equal(proposed.length, 3);
+  assert.equal(proposed[0].entry.id, sheet.entries[0].id);
+  assert.equal(proposed[0].entry.card.id, original.entries[0].card.id);
+  assert.equal(proposed[0].entry.card.enabled, true);
+  assert.equal(proposed[0].entry.notes, "Keep my note");
+  assert.equal(
+    proposed[1].entry.source.start,
+    row.anchor.exact.indexOf("turned down", 1),
+  );
+  assert.equal(proposed[1].entry.card.enabled, false);
+  assert.equal(
+    proposed[1].entry.provenance.englishMeaning.model,
+    "External AI (unverified): A model I chose",
+  );
+  assert.equal(proposed[1].entry.provenance.expression.kind, "model");
+  assert.deepEqual(
+    sheet.entries[0].englishMeaning,
+    original.entries[0].englishMeaning,
+  );
+});
+test("invalid, mismatched, invented, duplicated and oversized assistant responses fail atomically", async () => {
+  const sheet = await buildLearningSheet(row),
+    { receipt } = await prepareLearningExchange(row, sheet);
+  const original = structuredClone(sheet);
+  const read = (entries) =>
+    readLearningResponse(response(receipt, entries), receipt, row, sheet);
+  assert.throws(
+    () => read([item("play it by ear"), item("invented idiom")]),
+    /not copied/,
+  );
+  assert.throws(
+    () => read([item("play it by ear"), item("play it by ear")]),
+    /repeats/,
+  );
+  assert.throws(() => read([item("turned down")]), /existing entry ID/);
+  assert.throws(
+    () => read([item("turned", { entryId: sheet.entries[0].id })]),
+    /changed an existing/,
+  );
+  assert.throws(
+    () => read([item("play it by ear", { entryId: "unknown" })]),
+    /unknown ID/,
+  );
+  assert.throws(
+    () => read([item("play it by ear", { occurrence: 1 })]),
+    /no matching/,
+  );
+  assert.throws(
+    () => read([item("play it by ear", { englishMeaning: "x".repeat(2001) })]),
+    /invalid entry/,
+  );
+  assert.throws(
+    () => read([item("play it by ear", { enabled: true })]),
+    /invalid entry/,
+  );
+  const wrong = JSON.parse(response(receipt, []));
+  wrong.requestId = crypto.randomUUID();
+  assert.throws(
+    () => readLearningResponse(JSON.stringify(wrong), receipt, row, sheet),
+    /does not match/,
+  );
+  assert.throws(
+    () => readLearningResponse("x".repeat(128 * 1024 + 1), receipt, row, sheet),
+    /128 KiB/,
+  );
+  assert.throws(
+    () =>
+      readLearningResponse(
+        "Advice first\n" + response(receipt, []),
+        receipt,
+        row,
+        sheet,
+      ),
+    /one JSON/,
+  );
+  assert.equal(
+    readLearningResponse(
+      "```json\n" + response(receipt, []) + "\n```",
+      receipt,
+      row,
+      sheet,
+    ).length,
+    0,
+  );
+  assert.deepEqual(sheet, original);
+});

@@ -346,6 +346,7 @@ export function makeRecallControls({ row, fields, accept }) {
               ...(captured.taskVersion === 2
                 ? {
                     quote: focused.quote,
+                    ...(focused.targetExpression ? { targetExpression: focused.targetExpression } : {}),
                     context: focused.context,
                     options: captured.options,
                   }

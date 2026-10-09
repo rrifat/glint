@@ -18,6 +18,13 @@ struct ExpressionRequest {
             let temperature = options["temperature"] as? Double, [0, 0.4, 0.7].contains(temperature),
             let instructions = options["instructions"] as? String, instructions.utf16.count <= 400
         else { throw RecallFailure(message: "Invalid expression-learning source or settings.") }
+        let target: String?
+        if let value = message["targetExpression"] {
+            guard let supplied = value as? String, supplied == quote, supplied.utf16.count <= 120,
+                supplied == supplied.trimmingCharacters(in: .whitespacesAndNewlines)
+            else { throw RecallFailure(message: "Invalid selected expression. Select the complete expression again.") }
+            target = supplied
+        } else { target = nil }
         let escape: (String) -> String = { $0.replacingOccurrences(of: "<|", with: "< | ") }
         let exerciseText = exercise == "expression"
             ? "Write a short English question giving a meaning or situation so the learner recalls the expression. The question must not contain the expression."
@@ -32,11 +39,12 @@ struct ExpressionRequest {
         SAVED HIGHLIGHT: \(escape(quote))
         BEFORE: \(escape(before))
         AFTER: \(escape(after))
+        \(target.map { "SELECTED EXPRESSION (copy in full): " + escape($0) } ?? "")
         Respond with JSON only. Use these four keys: expression, meaning, question, example. Each value must contain your answer, not a description of the field. Copy one English expression exactly from the highlight, without rewriting or translating it. Meaning must explain the expression in one short sentence in simple everyday words. Question must be a short practice question. Example must be one actual sentence or "" if not requested.
         If there is no clear expression or enough information to explain its meaning, return {"status":"unavailable"}.
         """
         return ExpressionRequest(system: system, content: content, tokens: detail == "example" ? "320" : "224", temperature: String(temperature),
-            grammar: try responseGrammar(quote: quote, example: detail == "example"))
+            grammar: try responseGrammar(quote: quote, example: detail == "example", target: target))
     }
     // Enumerate whole-word English spans only while the source is small enough.
     // Long sources retain free selection plus the exact-source result check;
@@ -65,9 +73,9 @@ struct ExpressionRequest {
         }
         return choices.isEmpty ? nil : choices
     }
-    static func responseGrammar(quote: String, example: Bool) throws -> String {
+    static func responseGrammar(quote: String, example: Bool, target: String? = nil) throws -> String {
         var rules = Self.rules
-        if let choices = try sourceExpressions(quote) {
+        if let choices = try target.map({ [$0] }) ?? sourceExpressions(quote) {
             // Encode the JSON string, then encode it again as a GBNF literal.
             // Quotes/backslashes and Unicode must survive both layers.
             let literals = try choices.map { value -> String in
@@ -87,7 +95,7 @@ struct ExpressionRequest {
     char ::= [^"\\\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F])
     ws ::= [ \t\n\r]*
     """#
-    static func result(_ text: String, quote: String, exampleRequired: Bool) throws -> [String: Any] {
+    static func result(_ text: String, quote: String, exampleRequired: Bool, target: String? = nil) throws -> [String: Any] {
         guard let bytes = text.data(using: .utf8), let draft = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any]
         else { throw RecallFailure(message: "The model returned an incomplete learning draft. Try again or edit your review manually.") }
         if draft.count == 1, draft["status"] as? String == "unavailable" { return draft }
@@ -106,6 +114,9 @@ struct ExpressionRequest {
         guard expression == expression.trimmingCharacters(in: .whitespacesAndNewlines),
             (quote as NSString).range(of: expression, options: .literal).location != NSNotFound
         else { throw RecallFailure(message: "The model rewrote the expression instead of copying it from the highlight. Try another model or highlight just the expression.") }
+        if let target = target, expression != target {
+            throw RecallFailure(message: "The model selected a fragment instead of the chosen complete expression. Nothing was accepted.")
+        }
         if exampleRequired, (draft["example"] as! String).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw RecallFailure(message: "The model omitted the requested example. Choose Brief answer or try another model.")
         }

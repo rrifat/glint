@@ -1,0 +1,22 @@
+[
+  {"id":"new-discovery-apology","task":"discovery","quote":"Sorry, I've got a lot on my plate. Can you give me a heads-up next time?","expected":[["a lot on my plate"],["give me a heads-up"]]},
+  {"id":"new-discovery-help","task":"discovery","quote":"I can't make sense of this letter. Could you walk me through it?","expected":[["make sense of"],["walk me through"]]},
+  {"id":"new-discovery-plan","task":"discovery","quote":"Let's touch base tomorrow. We need to get the ball rolling before the weekend.","expected":[["touch base"],["get the ball rolling"]]},
+  {"id":"new-discovery-mixed","task":"discovery","quote":"That rings a bell, but I can't put my finger on where we met.","after":"কথাটা পরিচিত মনে হচ্ছে, কিন্তু কোথায় দেখা হয়েছিল তা ঠিক মনে করতে পারছে না।","expected":[["rings a bell"],["put my finger on"]]},
+  {"id":"new-discovery-british","task":"discovery","quote":"I'm chuffed with the result. Shall we nip out for a bite to eat?","expected":[["chuffed"],["nip out"],["a bite to eat"]]},
+  {"id":"new-discovery-frame","task":"discovery","quote":"Do you happen to know when it closes? I'd rather leave it till tomorrow.","expected":[["Do you happen to know"],["I'd rather"],["leave it till tomorrow"]]},
+  {"id":"new-discovery-data","task":"discovery","quote":"GPU0 1024 MB; model_sha=492b; version=3.8.4; Q4_K_M","expected":[],"mustDecline":true},
+  {"id":"new-meaning-bell","task":"expression","quote":"rings a bell","after":"নামটা শুনে পরিচিত মনে হচ্ছে, আগে কোথাও শুনেছিল।","reference":"sounds familiar or brings a vague memory"},
+  {"id":"new-meaning-ends","task":"expression","quote":"make ends meet","after":"বাড়িভাড়া আর খাবারের খরচের জন্য কোনোমতে যথেষ্ট টাকা আয় করে।","reference":"have enough money to cover essential living costs"},
+  {"id":"new-meaning-encounter","task":"expression","quote":"ran into","after":"বাজারে পুরোনো বন্ধুর সঙ্গে হঠাৎ দেখা হয়েছিল।","reference":"met someone unexpectedly"},
+  {"id":"new-meaning-problem","task":"expression","quote":"ran into","after":"সফটওয়্যার ইনস্টল করার সময় সমস্যার মুখোমুখি হয়েছিল।","reference":"encountered a problem, not met a friend"},
+  {"id":"new-meaning-alarm","task":"expression","quote":"went off","after":"সকাল সাতটায় অ্যালার্মটি বেজে উঠেছিল।","reference":"an alarm started ringing"},
+  {"id":"new-meaning-food","task":"expression","quote":"gone off","after":"দুধটা নষ্ট হয়ে গেছে, তাই আর খাওয়া যাবে না।","reference":"food has spoiled and is no longer safe or pleasant to consume"},
+  {"id":"new-meaning-delay","task":"expression","quote":"put off","after":"মিটিংটি সোমবার না করে বুধবার পর্যন্ত পিছিয়ে দিল।","reference":"postponed an event"},
+  {"id":"new-meaning-discourage","task":"expression","quote":"put off","after":"রেস্তোরাঁর খারাপ গন্ধের কারণে সেখানে খেতে আর আগ্রহ হলো না।","reference":"made someone unwilling or discouraged, not postponed"},
+  {"id":"new-meaning-chuffed","task":"expression","quote":"chuffed","after":"পরীক্ষার ভালো ফল নিয়ে সে খুব খুশি।","reference":"very pleased"},
+  {"id":"new-meaning-gutted","task":"expression","quote":"gutted","after":"চাকরিটি না পাওয়ায় সে খুব হতাশ।","reference":"very disappointed or upset, not physically emptied"},
+  {"id":"new-meaning-hang","task":"expression","quote":"get the hang of","after":"কয়েকবার চেষ্টা করে নতুন মেশিনটি কীভাবে চালাতে হয় বুঝে গেছে।","reference":"learn how to do or use something through practice"},
+  {"id":"new-meaning-pitch","task":"expression","quote":"pitch","before":"He mentioned the pitch yesterday.","after":"That was the whole comment.","mustDecline":true},
+  {"id":"new-meaning-charge","task":"expression","quote":"charge","before":"She wrote the word charge in her notebook.","after":"No other explanation was saved.","mustDecline":true}
+]

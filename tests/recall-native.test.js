@@ -398,6 +398,19 @@ test(
           JSON.stringify(JSON.stringify("don't give up")),
         ),
       );
+      const selected = { ...apostrophe, targetExpression: "don't give up" };
+      await installResponse({ ...draft, expression: "don't give up", example: "Don't give up on your plans." });
+      assert.equal((await h.request({ type: "generate", id: "selected", ...selected })).ok, true);
+      const selectedGrammar = JSON.parse(await readFile(join(root, "arguments.json"), "utf8"))[args.indexOf("--grammar") + 1];
+      assert.ok(selectedGrammar.endsWith('example ::= nonempty'));
+      assert.ok(selectedGrammar.includes(`expression ::= ${JSON.stringify(JSON.stringify("don't give up"))}\n`));
+      assert.ok(!selectedGrammar.includes(`${JSON.stringify(JSON.stringify("don't"))} |`));
+      const selectedPrompt = await readFile(join(root, "prompt.txt"), "utf8");
+      assert.match(selectedPrompt, /SELECTED EXPRESSION \(copy in full\): don't give up/);
+      assert.equal((await h.request({ type: "generate", id: "invalid-selected", ...selected, targetExpression: "invented" })).ok, false);
+      assert.equal(await readFile(join(root, "prompt.txt"), "utf8"), selectedPrompt);
+      await installResponse({ ...draft, expression: "don't", example: "Don't give up." });
+      assert.match((await h.request({ type: "generate", id: "selected-fragment", ...selected })).error, /fragment/);
       // More than the bounded choice budget must keep all source positions eligible.
       await installResponse({ ...draft, expression: "word" });
       const manyWords = Array.from(

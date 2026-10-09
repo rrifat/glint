@@ -1,0 +1,14 @@
+[
+  {"id":"discover-visiting","task":"discovery","quote":"I'll pop round after work. If you're tied up, we can catch up tomorrow.","expected":[["pop round"],["tied up"],["catch up"]]},
+  {"id":"discover-busy","task":"discovery","quote":"I've been flat out all week, but I'll give it a go tomorrow.","after":"কাজের চাপে ব্যস্ত, তবু চেষ্টা করবে।","expected":[["flat out"],["give it a go"]]},
+  {"id":"discover-frame","task":"discovery","quote":"Would you mind giving me a hand? I'm trying to get this working.","expected":[["Would you mind","giving me a hand"],["get this working"]]},
+  {"id":"discover-end-day","task":"discovery","quote":"I'm knackered. Let's call it a day and grab a bite.","expected":[["knackered"],["call it a day"],["grab a bite"]]},
+  {"id":"discover-negative","task":"discovery","quote":"SHA256 = 9af342. HTTP 204. X = 42.","expected":[],"mustDecline":true},
+  {"id":"meaning-working","task":"expression","quote":"get a feature working","after":"feature-টাকে কার্যকরভাবে চালু করা","reference":"make a feature function successfully"},
+  {"id":"meaning-lightweight","task":"expression","quote":"a lightweight model","after":"কম resource ব্যবহার করা ছোট model","reference":"a small model that needs relatively little computing power or memory"},
+  {"id":"meaning-jab","task":"expression","quote":"take a jab at","after":"ওই মন্তব্য দিয়ে সে আমাকে উসকে দেওয়ার চেষ্টা করছিল।","reference":"make a critical or mocking comment about someone, not physical punching"},
+  {"id":"meaning-flat-out-busy","task":"expression","quote":"flat out","after":"আজ কাজের চাপে সে খুব ব্যস্ত, তাই দেখা করতে পারবে না।","reference":"extremely busy"},
+  {"id":"meaning-flat-out-speed","task":"expression","quote":"flat out","after":"He ran flat out to catch the bus. এখানে সর্বোচ্চ গতিতে দৌড়ানোর কথা বলা হয়েছে।","reference":"at maximum speed"},
+  {"id":"meaning-ambiguous","task":"expression","quote":"bank","after":"This isolated word has no context establishing its intended meaning.","mustDecline":true},
+  {"id":"meaning-pop-round","task":"expression","quote":"pop round","after":"I'll pop round after work for a cup of tea. এখানে অল্প সময়ের জন্য কারও বাড়িতে আসার কথা বলা হয়েছে।","reference":"visit someone's home briefly or informally"}
+]

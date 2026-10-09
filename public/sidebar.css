@@ -1206,7 +1206,7 @@ button.delete-highlight:hover {
     min-width: 0;
 }
 .learning-entry-heading { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
-.learning-entry textarea, .learning-entry select, .learning-ai textarea, .learning-ai select {
+.learning-entry textarea, .learning-entry select, .learning-ai textarea, .learning-ai select, .learning-exchange textarea, .learning-exchange input:not([type=checkbox]) {
     width: 100%; min-width: 0; max-width: 100%;
 }
 .learning-entry .review-field { margin: 10px 0; }
@@ -1216,8 +1216,9 @@ button.delete-highlight:hover {
 .learning-entry > button { margin: 6px 4px 0 0; }
 .learning-proposal label { display: flex; align-items: flex-start; gap: 8px; margin-top: 10px; }
 .learning-proposal input { flex: none; }
-.learning-source, .learning-ai { margin-top: 12px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
-.learning-ai > *:not(summary) { margin-top: 10px; }
+.learning-source, .learning-ai, .learning-exchange { margin-top: 12px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
+.learning-ai > *:not(summary), .learning-exchange > *:not(summary) { margin-top: 10px; }
+.learning-exchange textarea[readonly] { font: 11px/1.5 ui-monospace, monospace; }
 .learning-sheet-text { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
 .learning-entry > summary { font-weight: 650; overflow-wrap: anywhere; }
 .learning-entry[open] > summary { margin-bottom: 12px; }

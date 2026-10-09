@@ -742,6 +742,41 @@ try {
     assert.deepEqual((await savedBank()).learningSheet.entries.map(entry=>entry.card.id),sheet.entries.map(entry=>entry.card.id));
     assert.equal((await savedBank()).note,"Preserved note");
     assert.match(await zen.evaluate("document.querySelector('.learning-summary-state').textContent"), /3 expressions/);
+    if (process.argv.includes("--external")) {
+      // Authored responses exercise the transport/editor, not AI teaching quality.
+      await zen.evaluate("document.querySelector('.learning-exchange').open=true");
+      await studyClick("Prepare learning request");
+      await until(()=>zen.evaluate("document.querySelector('[aria-label=\"Learning request to copy\"]').value.includes('SOURCE JSON:')"));
+      const request = await zen.evaluate("JSON.parse(document.querySelector('[aria-label=\"Learning request to copy\"]').value.split('SOURCE JSON:\\n')[1])");
+      const response = JSON.stringify({version:1,requestId:request.requestId,sourceRevision:request.sourceRevision,sheetRevision:request.sheetRevision,
+        entries:request.existingEntries.map((entry,index)=>({entryId:entry.entryId,expression:entry.expression,occurrence:0,
+          englishMeaning:["What tasks are still unfinished","Make a feature function correctly","A small model that uses few computing resources"][index],
+          banglaMeaning:"",example:["What remains to be done before we leave?","I need to get a feature working before Friday.","We used a lightweight model for the app."][index],notes:""}))});
+      await zen.evaluate(`(()=>{const input=document.querySelector('[aria-label="AI assistant JSON response"]');input.value=${JSON.stringify(response)};input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+      const draftKey = `glint-editor-draft:${JSON.stringify([bank.conversation,bank.id])}`;
+      await until(()=>zen.evaluate(`(async()=> (await browser.storage.local.get(${JSON.stringify(draftKey)}))[${JSON.stringify(draftKey)}]?.learningExchange?.response===${JSON.stringify(response)})()`));
+      const sidebarURL = await zen.evaluate("location.href");
+      await zen.command("WebDriver:Navigate", {url:sidebarURL});
+      await until(()=>zen.evaluate("!!document.querySelector('.learning-exchange')"));
+      await zen.evaluate("(()=>{document.querySelector('.learning-editor').open=true;document.querySelector('.learning-exchange').open=true})()");
+      await until(()=>zen.evaluate(`document.querySelector('[aria-label="AI assistant JSON response"]').value===${JSON.stringify(response)}`));
+      await studyClick("Preview assistant suggestions");
+      await until(()=>zen.evaluate("document.querySelectorAll('.learning-proposal').length===3"));
+      assert.equal(await zen.evaluate("document.querySelectorAll('.learning-proposal input:checked').length"),0);
+      await zen.evaluate("document.querySelectorAll('.learning-proposal input').forEach(input=>{input.checked=true;input.dispatchEvent(new Event('change'))})");
+      await studyClick("Apply approved changes");
+      await until(()=>zen.evaluate("document.querySelector('[aria-label=\"English meaning 2\"]').value==='Make a feature function correctly'"));
+      await studyClick("Save study sheet");
+      await until(async()=> (await savedBank()).learningSheet.entries[1].englishMeaning==='Make a feature function correctly');
+      const enriched = (await savedBank()).learningSheet;
+      assert.deepEqual(enriched.entries.map(entry=>entry.card.id),sheet.entries.map(entry=>entry.card.id));
+      assert.equal(enriched.entries[1].notes,"Keep Firefox note");
+      assert.equal(enriched.entries.every(entry=>entry.card.enabled),true);
+      assert.equal(enriched.entries[1].provenance.englishMeaning.model,"External AI (unverified)");
+      assert.equal(enriched.entries[1].provenance.banglaMeaning.kind,"source");
+      assert.equal((await savedBank()).anchor.exact,bankText);
+      console.log("PASS: Firefox external request/response survives reopening, enriches all three cards with field approval and keeps source meanings, IDs and notes. Authored fixture; no hosted quality claim.");
+    }
     await zen.evaluate("[...document.querySelectorAll('button')].find(button=>button.textContent==='Review').click()");
     await until(()=>zen.evaluate("![...document.querySelectorAll('button')].find(button=>button.textContent==='Review up to 5 due highlights').disabled"));
     await zen.evaluate("[...document.querySelectorAll('button')].find(button=>button.textContent==='Review up to 5 due highlights').click()");

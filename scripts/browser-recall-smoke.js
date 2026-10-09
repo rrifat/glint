@@ -592,6 +592,56 @@ try {
     console.log(JSON.stringify({ discoveryDurationMs:Date.now()-started,suggestions }));
     console.log("PASS: real language discovery from an ordinary passage, multi-select addition preserving edits/IDs, explicit save/reload and opt-in review.");
   }
+  if (process.argv.includes("--external")) {
+    // Manually authored fixture response: workflow acceptance, not model accuracy.
+    await evaluate(panel, "[...document.querySelectorAll('button')].find(button=>button.textContent==='Sources').click()");
+    const externalText = "I'm flat out, but I'll give it a go.";
+    const externalRow = { ...row, id: "external-learning-smoke", context: undefined,
+      note: "Preserved private note", anchor: { ...row.anchor, exact: externalText, end: externalText.length } };
+    assert.equal((await send({ type: "save", conversation: row.conversation, annotation: externalRow })).ok, true);
+    const findExternal = `(()=>{globalThis.externalCard=[...document.querySelectorAll('.highlight-card')].find(card=>card.querySelector('.quote').textContent===${JSON.stringify(externalText)});return !!externalCard})()`;
+    const openExternal = async () => {
+      await until(()=>evaluate(panel, findExternal));
+      await evaluate(panel, "externalCard.querySelector('.editor').open=true");
+      await until(()=>evaluate(panel, "!!externalCard.querySelector('.learning-exchange')"));
+      await evaluate(panel, "externalCard.querySelector('.learning-editor').open=true;externalCard.querySelector('.learning-exchange').open=true");
+    };
+    const externalClick = text => evaluate(panel, `[...externalCard.querySelectorAll('.learning-editor button')].find(button=>button.textContent===${JSON.stringify(text)}).click()`);
+    const externalSaved = () => evaluate(panel, `(async()=> (await chrome.storage.local.get(${JSON.stringify(key)}))[${JSON.stringify(key)}].find(row=>row.id==='external-learning-smoke'))()`);
+    await openExternal(); await externalClick("Prepare learning request");
+    await until(()=>evaluate(panel, "externalCard.querySelector('[aria-label=\"Learning request to copy\"]').value.includes('SOURCE JSON:')"));
+    const request = await evaluate(panel, "JSON.parse(externalCard.querySelector('[aria-label=\"Learning request to copy\"]').value.split('SOURCE JSON:\\n')[1])");
+    const preparedText = await evaluate(panel, "externalCard.querySelector('[aria-label=\"Learning request to copy\"]').value");
+    assert.equal(preparedText.includes(externalRow.note), false);
+    await command("Page.bringToFront", {}, panel);
+    await externalClick("Copy learning request");
+    await until(()=>evaluate(panel,"externalCard.querySelector('.learning-exchange').textContent.includes('Learning request copied')"));
+    const response = JSON.stringify({ version:1, requestId:request.requestId, sourceRevision:request.sourceRevision, sheetRevision:request.sheetRevision,
+      entries: [{ entryId:"", expression:"flat out", occurrence:0, englishMeaning:"extremely busy", banglaMeaning:"খুব ব্যস্ত", example:"I've been flat out all morning.", notes:"" },
+        { entryId:"", expression:"give it a go", occurrence:0, englishMeaning:"try something", banglaMeaning:"চেষ্টা করে দেখা", example:"I'll give it a go tomorrow.", notes:"" }] });
+    await evaluate(panel, `(()=>{const input=externalCard.querySelector('[aria-label="AI assistant JSON response"]');input.value=${JSON.stringify(response)};input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+    await until(()=>evaluate(panel, `(async()=> (await chrome.storage.local.get(${JSON.stringify(`glint-editor-draft:${JSON.stringify([row.conversation, externalRow.id])}`)}))[${JSON.stringify(`glint-editor-draft:${JSON.stringify([row.conversation, externalRow.id])}`)}]?.learningExchange?.response===${JSON.stringify(response)})()`));
+    await command("Page.reload", {}, panel); await openExternal();
+    await until(()=>evaluate(panel, `externalCard.querySelector('[aria-label="AI assistant JSON response"]').value===${JSON.stringify(response)}`));
+    await externalClick("Preview assistant suggestions");
+    await until(()=>evaluate(panel,"externalCard.querySelectorAll('.learning-proposal').length===2"));
+    assert.equal(await evaluate(panel,"externalCard.querySelectorAll('.learning-proposal input:checked').length"),0);
+    await evaluate(panel,"externalCard.querySelector('.learning-source').open=true;externalCard.querySelector('.learning-exchange .learning-source').open=true");
+    await screenshots("external-learning");
+    await evaluate(panel,"externalCard.querySelectorAll('.learning-proposal input').forEach(input=>{input.checked=true;input.dispatchEvent(new Event('change'))})");
+    await externalClick("Apply approved changes");
+    await until(()=>evaluate(panel,"externalCard.querySelectorAll('.learning-entry').length===2"));
+    await externalClick("Save study sheet"); await until(async()=> (await externalSaved()).learningSheet?.entries.length===2);
+    const savedExternal = await externalSaved();
+    assert.equal(savedExternal.learningSheet.entries.every(entry=>!entry.card.enabled),true);
+    assert.equal(savedExternal.learningSheet.entries[0].provenance.englishMeaning.model,"External AI (unverified)");
+    assert.equal(savedExternal.learningSheet.entries[0].banglaMeaning,"খুব ব্যস্ত");
+    assert.equal(savedExternal.note,externalRow.note); assert.deepEqual(savedExternal.anchor,externalRow.anchor);
+    assert.deepEqual(savedExternal.review,externalRow.review);
+    await command("Page.reload", {}, panel); await openExternal();
+    await until(()=>evaluate(panel,"externalCard.querySelectorAll('.learning-entry').length===2"));
+    console.log("PASS: external assistant request/response restoration, multiple bilingual proposals, explicit field approval, source/card preservation and save/reload. Fixture response was manually authored; no cloud inference claim.");
+  }
   console.log(
     JSON.stringify(
       {

@@ -241,7 +241,8 @@ final class RecallHost {
         }
         if expression {
             let draft = try ExpressionRequest.result(text, quote: message["quote"] as! String,
-                exampleRequired: (message["options"] as? [String: Any])?["detail"] as? String == "example")
+                exampleRequired: (message["options"] as? [String: Any])?["detail"] as? String == "example",
+                target: message["targetExpression"] as? String)
             return ["id": id, "ok": true, "draft": draft, "protocol": 1, "taskVersion": 2, "modelId": model.id,
                 "reviewModel": model.reviewModel.replacingOccurrences(of: "source-gap-v2", with: "expression-v1")]
         }
