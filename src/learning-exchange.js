@@ -1,6 +1,7 @@
 import { sourceRevision } from "./review-data.js";
 import { discoveryCandidates, discoveryState } from "./language-discovery.js";
 import { emptyEntry, learningFields } from "./learning-data.js";
+import { readReplyBlocks } from "./learning-reply.js";
 
 // A user-mediated exchange, not an API connection. No remote request or secret.
 export const EXTERNAL_RESPONSE_LIMIT = 128 * 1024;
@@ -51,11 +52,11 @@ export function validExchangeReceipt(receipt) {
 }
 export async function checkExchangeState(receipt, row, sheet) {
   if (!validExchangeReceipt(receipt))
-    throw new Error("The learning request is invalid. Prepare a new request.");
+    throw new Error("The learning request is invalid. Use Back to request and copy a new request.");
   const current = await exchangeState(row, sheet);
   if (Object.keys(current).some((key) => current[key] !== receipt[key]))
     throw new Error(
-      "The source or study sheet changed after this request. Your work is preserved; prepare a new request.",
+      "The source or study sheet changed after this request. Your work is preserved; use Back to request to copy a new request.",
     );
   return current;
 }
@@ -116,7 +117,7 @@ Improve the EXISTING entries together and find up to six additional useful liter
 
 For each useful entry give a plain contextual English meaning, a Bengali meaning when confident, one natural everyday usage example demonstrating that same sense, and optional brief usage notes. Use the saved explanation to disambiguate; never combine unrelated dictionary senses. Leave uncertain fields empty. Omit entries whose intended sense cannot be established; return an empty entries list if none are useful. British/Australian everyday usage is welcome when appropriate; accuracy comes first. Existing meanings are clues, not proof. Do not claim verification or invent references.
 
-Return ONE JSON object only, with exactly these keys:
+Return ONE complete JSON object for ALL entries together, with exactly these keys. Do not return a separate JSON object or code block for each expression. Do not add commentary before or after it:
 {"version":1,"requestId":"${receipt.requestId}","sourceRevision":"${receipt.sourceRevision}","sheetRevision":"${receipt.sheetRevision}","entries":[]}
 
 Each entry must have exactly these keys:
@@ -144,34 +145,38 @@ export function readLearningResponse(
     throw new Error(
       "The response exceeds 128 KiB. Ask for a shorter response; nothing was applied.",
     );
-  const fenced = text.trim().match(/^```(?:json)?\s*\n([\s\S]*?)\n```$/i);
-  let response;
-  try {
-    response = JSON.parse(fenced ? fenced[1] : text);
-  } catch {
+  const blocks = readReplyBlocks(text);
+  if (blocks.some((block) => plainObject(block) &&
+      typeof block.source?.highlight === "string" && Array.isArray(block.existingEntries)))
     throw new Error(
-      "Paste one JSON response, without commentary. Nothing was applied.",
+      "This is Glint's request, not the assistant's reply. Paste the request into your AI assistant first, then copy its generated reply into this box. Nothing was applied.",
     );
-  }
   if (
     !validExchangeReceipt(receipt) ||
-    !sameKeys(response, [
-      "version",
-      "requestId",
-      "sourceRevision",
-      "sheetRevision",
-      "entries",
-    ]) ||
-    response.version !== 1 ||
-    response.requestId !== receipt.requestId ||
-    response.sourceRevision !== receipt.sourceRevision ||
-    response.sheetRevision !== receipt.sheetRevision ||
-    !Array.isArray(response.entries) ||
-    response.entries.length > 32
+    !blocks.length ||
+    blocks.some((response) =>
+      !sameKeys(response, [
+        "version",
+        "requestId",
+        "sourceRevision",
+        "sheetRevision",
+        "entries",
+      ]) ||
+      response.version !== 1 ||
+      response.requestId !== receipt.requestId ||
+      response.sourceRevision !== receipt.sourceRevision ||
+      response.sheetRevision !== receipt.sheetRevision ||
+      !Array.isArray(response.entries) ||
+      response.entries.length > 32,
+    )
   )
     throw new Error(
-      "This response does not match the prepared request or has invalid fields. Nothing was applied.",
+      "This response does not match your request or has invalid fields. Copy the current request into a new chat and ask for one complete reply. Nothing was applied.",
     );
+  const count = blocks.reduce((total, block) => total + block.entries.length, 0);
+  if (count > 32)
+    throw new Error("The combined reply contains more than 32 entries. Ask your assistant for a shorter result. Nothing was applied.");
+  const entries = blocks.flatMap((block) => block.entries);
   if (
     typeof label !== "string" ||
     label.length > 120 ||
@@ -182,7 +187,7 @@ export function readLearningResponse(
   const seen = new Set(),
     chunks = new Set(),
     proposals = [];
-  for (const item of response.entries) {
+  for (const item of entries) {
     if (
       !sameKeys(item, [
         "entryId",
@@ -207,7 +212,7 @@ export function readLearningResponse(
       item.expression !== item.expression.trim()
     )
       throw new Error(
-        "The response contains an invalid entry. Nothing was applied.",
+        "The response contains an invalid entry. Ask your assistant to follow the copied request's format and return a fresh complete reply. Nothing was applied.",
       );
     let entry,
       existingId = null,
@@ -216,7 +221,7 @@ export function readLearningResponse(
       const old = sheet?.entries.find((entry) => entry.id === item.entryId);
       if (!old || old.expression !== item.expression || item.occurrence !== 0)
         throw new Error(
-          "The response changed an existing expression or used an unknown ID. Nothing was applied.",
+          "The response changed an existing expression or used an unknown ID. Ask your assistant to follow the copied request exactly, then paste its new complete reply. Nothing was applied.",
         );
       entry = structuredClone(old);
       existingId = old.id;

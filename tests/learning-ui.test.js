@@ -19,6 +19,13 @@ const code = (
   })
 ).outputFiles[0].text;
 const settle = () => new Promise((r) => setTimeout(r, 35));
+const until = async (condition, describe = () => "") => {
+  for (let attempts = 0; attempts < 100; attempts++) {
+    if (condition()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.fail(`Assistant step did not finish: ${describe()}`);
+};
 const quote =
   "What remains to be done?= আর কী কী করা বাকি?get a feature working=feature-টাকে কার্যকরভাবে চালু করাa lightweight model= কম resource ব্যবহার করা ছোট model";
 function fixture() {
@@ -98,6 +105,10 @@ function fixture() {
     Object.defineProperty(w.crypto, "subtle", { value: webcrypto.subtle });
     Object.defineProperty(w.crypto, "randomUUID", { value: randomUUID });
     w.browser = { storage: { local: store }, runtime };
+    const copied = [];
+    Object.defineProperty(w.navigator, "clipboard", { value: {
+      writeText: async (text) => { copied.push(text); },
+    } });
     w.eval(code);
     const editor = w.makeLearningEditor(data[key][0], () => {});
     w.document.body.append(editor.node);
@@ -111,7 +122,7 @@ function fixture() {
       input(label).value = value;
       input(label).dispatchEvent(new w.Event("input", { bubbles: true }));
     };
-    return { w, editor, button, input, edit };
+    return { w, editor, button, input, edit, copied };
   }
   return {
     data,
@@ -242,111 +253,28 @@ test("unsaved combined draft survives reopening, storage failure and stale saves
   }
 });
 
-test("batch AI suggestions keep finished proposals on cancellation, require field approval and retain actual provenance", async () => {
-  const f = fixture(),
-    ports = [];
+test("study tools preserve saved material without offering failed local AI actions or making a native connection", async () => {
+  const f = fixture();
+  f.data[f.key][0].learningSheet = await buildLearningSheet(f.data[f.key][0]);
+  const original = structuredClone(f.data[f.key][0]);
   f.data["glint-local-recall-enabled-v1"] = true;
-  f.runtime.connectNative = () => {
-    const listeners = new Set(),
-      disconnects = new Set();
-    const port = {
-      disconnected: false,
-      onMessage: {
-        addListener: (fn) => listeners.add(fn),
-        removeListener: (fn) => listeners.delete(fn),
-      },
-      onDisconnect: {
-        addListener: (fn) => disconnects.add(fn),
-        removeListener: (fn) => disconnects.delete(fn),
-      },
-      disconnect() {
-        port.disconnected = true;
-      },
-      postMessage(message) {
-        port.message = message;
-        if (message.type === "models")
-          queueMicrotask(() =>
-            port.reply({
-              modelManager: 1,
-              selectedModel: "qwen3-0.6b-q8",
-              models: [{ id: "qwen3-0.6b-q8", ready: true }],
-            }),
-          );
-        else ports.push(port);
-      },
-      reply(extra) {
-        for (const fn of [...listeners])
-          fn({
-            id: port.message.id,
-            ok: true,
-            protocol: 1,
-            taskVersion: port.message.taskVersion || 1,
-            ...extra,
-          });
-      },
-    };
-    return port;
-  };
+  f.runtime.connectNative = () => assert.fail("Opening reliable study tools must not start a native experiment");
   const ui = f.open();
   try {
-    ui.editor.node.open = true;
     await settle();
-    ui.button("Build study sheet").click();
+    assert.equal(ui.editor.node.querySelector(".learning-ai"), null);
+    assert.equal(ui.editor.node.querySelector(".language-discovery"), null);
+    assert.equal(ui.button("Suggest meanings and examples for all entries"), undefined);
+    assert.equal(ui.editor.node.querySelectorAll(".learning-entry").length, 3);
+    assert.equal(ui.editor.node.querySelectorAll(".learning-entry[open]").length, 1);
+    const second = ui.editor.node.querySelectorAll(".learning-entry")[1];
+    second.open = true;
     await settle();
-    ui.editor.node.querySelector(".learning-ai").open = true;
-    await settle();
-    ui.button("Suggest meanings and examples for all entries").click();
-    await settle();
-    assert.equal(ports.length, 1);
-    assert.equal(ports[0].message.quote, "What remains to be done?");
-    assert.equal(ports[0].message.targetExpression, ports[0].message.quote);
-    ports[0].reply({
-      modelId: "qwen3-0.6b-q8",
-      reviewModel: "Qwen3-0.6B Q8_0 / expression-v1",
-      draft: {
-        expression: "What remains to be done?",
-        meaning: "What tasks are still unfinished",
-        question: "Ignored independent model question",
-        example: "What remains to be done before we leave?",
-      },
-    });
-    await settle();
-    assert.equal(ports.length, 2);
-    ui.editor.node.open = false;
-    await settle();
-    assert.equal(ports[1].disconnected, true);
-    assert.equal(ui.editor.node.querySelector(".learning-ai").open, false);
-    assert.equal(
-      ui.editor.node.querySelectorAll(".learning-proposal").length,
-      1,
-    );
-    assert.equal(ui.input("English meaning 1").value, "");
-    const approval = ui.editor.node.querySelector(
-      '[aria-label="Approve englishMeaning for What remains to be done?"]',
-    );
-    approval.checked = true;
-    approval.dispatchEvent(new ui.w.Event("change"));
-    ui.button("Apply approved changes").click();
-    assert.equal(
-      ui.input("English meaning 1").value,
-      "What tasks are still unfinished",
-    );
-    assert.equal(ui.input("Usage example 1").value, "");
-    ui.button("Save study sheet").click();
-    await settle();
-    const sheet = f.data[f.key][0].learningSheet;
-    assert.equal(sheet.entries.length, 3);
-    assert.equal(
-      sheet.entries[0].provenance.englishMeaning.model,
-      "Qwen3-0.6B Q8_0 / expression-v1",
-    );
-    assert.equal(sheet.entries[0].provenance.banglaMeaning.kind, "source");
-    assert.equal(sheet.entries[0].card.answer, "What remains to be done?");
-    assert.equal(f.data[f.key][0].review.question, "Legacy");
-  } finally {
-    ui.editor.dispose();
-    ui.w.close();
-  }
+    assert.equal(ui.editor.node.querySelectorAll(".learning-entry[open]").length, 1);
+    assert.equal(second.querySelector(".learning-card-settings").open, false);
+    assert.deepEqual(f.data[f.key][0], original);
+    assert.equal(ui.editor.node.querySelector(".learning-exchange").open, false);
+  } finally { ui.editor.dispose(); ui.w.close(); }
 });
 
 const externalReply = (request, entries) => JSON.stringify({ version: 1,
@@ -355,12 +283,200 @@ const externalReply = (request, entries) => JSON.stringify({ version: 1,
 const externalEntry = (expression, extra = {}) => ({ entryId: "", expression,
   occurrence: 0, englishMeaning: "", banglaMeaning: "", example: "", notes: "", ...extra });
 const requestJSON = (ui) => JSON.parse(ui.input("Learning request to copy").value.split("SOURCE JSON:\n")[1]);
+const exchangeStep = (ui) => ui.editor.node.querySelector(".exchange-step:not([hidden])").dataset.step;
 function approveExternal(ui, fields) {
   for (const [expression, keys] of fields) for (const key of keys) {
     const input = ui.input(`Approve ${key} for ${expression}`);
     input.checked = true; input.dispatchEvent(new ui.w.Event("change"));
   }
 }
+test("guided assistant flow copies one request, displays readable approvals in place and leads to an independent save", async () => {
+  const f = fixture();
+  f.data[f.key][0].anchor.exact = "I'm flat out, but I'll give it a go.";
+  const original = structuredClone(f.data[f.key][0]), ui = f.open();
+  try {
+    await settle();
+    const assistant = ui.editor.node.querySelector(".learning-exchange");
+    assistant.open = true;
+    await settle();
+    assert.equal(exchangeStep(ui), "1");
+    assert.equal(assistant.querySelector(".exchange-options").open, false);
+    assert.equal(ui.button("Review suggestions").disabled, true);
+    ui.button("Copy request").click(); await until(() => !ui.button("Copy request").disabled);
+    assert.equal(ui.copied.length, 1);
+    assert.equal(ui.copied[0], ui.input("Learning request to copy").value);
+    assert.match(ui.copied[0], /ONE complete JSON object for ALL entries together/);
+    assert.equal(exchangeStep(ui), "2");
+    assert.equal(ui.w.document.activeElement.textContent, "2. Paste the reply");
+    const request = requestJSON(ui);
+    ui.edit("Assistant reply", externalReply(request, [externalEntry("flat out", {
+      englishMeaning: "extremely busy", example: "I've been flat out all morning.",
+    })]));
+    ui.button("Review suggestions").click(); await settle();
+    assert.equal(exchangeStep(ui), "3");
+    assert.equal(ui.w.document.activeElement.textContent, "3. Review suggestions");
+    assert.equal(assistant.querySelectorAll(".exchange-suggestions .learning-proposal").length, 1);
+    assert.equal(ui.input("Assistant reply").closest(".exchange-step").hidden, true);
+    assert.match(assistant.querySelector(".learning-proposal").textContent, /English meaningextremely busy/);
+    assert.doesNotMatch(assistant.querySelector(".learning-proposal").textContent, /Not filled|→/);
+    assert.equal(ui.button("Add approved suggestions to sheet").disabled, true);
+    assert.deepEqual(f.data[f.key][0], original);
+    approveExternal(ui, [["flat out", ["expression", "englishMeaning"]]]);
+    ui.button("Add approved suggestions to sheet").click(); await settle();
+    assert.equal(assistant.open, false);
+    assert.equal(ui.w.document.activeElement, ui.button("Save study sheet"));
+    assert.equal(ui.input("English meaning 1").value, "extremely busy");
+    assert.equal(ui.input("Usage example 1").value, "");
+    assert.deepEqual(f.data[f.key][0], original);
+    ui.button("Save study sheet").click(); await settle();
+    assert.equal(f.data[f.key][0].learningSheet.entries[0].expression, "flat out");
+    assert.equal(f.data[f.key][0].learningSheet.entries[0].card.enabled, false);
+    assert.deepEqual(f.data[f.key][0].review, original.review);
+  } finally { ui.editor.dispose(); ui.w.close(); }
+});
+
+test("clipboard failure offers selected text and an explicit manual-copy continuation without losing the request", async () => {
+  const f = fixture(), ui = f.open();
+  try {
+    await settle();
+    ui.w.navigator.clipboard.writeText = async () => { throw new Error("Clipboard denied"); };
+    ui.editor.node.querySelector(".learning-exchange").open = true;
+    ui.button("Copy request").click(); await until(() => !ui.button("Copy request").disabled);
+    assert.equal(exchangeStep(ui), "1");
+    assert.equal(ui.input("Learning request to copy").parentElement.open, true);
+    assert.equal(ui.input("Learning request to copy").selectionEnd, ui.input("Learning request to copy").value.length);
+    assert.equal(ui.button("I've copied the request").hidden, false);
+    assert.match(ui.editor.node.textContent, /Copy wasn't available/);
+    const request = requestJSON(ui);
+    ui.button("I've copied the request").click();
+    await until(() => exchangeStep(ui) === "2", () => ui.editor.node.querySelector(".exchange-status").textContent);
+    assert.equal(exchangeStep(ui), "2");
+    ui.button("Back to request").click();
+    ui.button("Copy request").click(); await until(() => !ui.button("Copy request").disabled);
+    assert.equal(requestJSON(ui).requestId, request.requestId);
+    assert.equal(f.data[f.key][0].learningSheet, undefined);
+  } finally { ui.editor.dispose(); ui.w.close(); }
+});
+
+test("incomplete replies explain how to recover; editing a reviewed reply cannot apply obsolete suggestions", async () => {
+  const f = fixture();
+  f.data[f.key][0].anchor.exact = "I'm flat out, but I'll give it a go.";
+  const original = structuredClone(f.data[f.key][0]), ui = f.open();
+  try {
+    await settle();
+    ui.editor.node.querySelector(".learning-exchange").open = true;
+    ui.button("Copy request").click(); await settle();
+    const request = requestJSON(ui), response = externalReply(request, [externalEntry("flat out", { englishMeaning: "extremely busy" })]);
+    ui.edit("Assistant reply", response + '\n{"unfinished":');
+    ui.button("Review suggestions").click(); await settle();
+    assert.equal(exchangeStep(ui), "2");
+    assert.match(ui.editor.node.textContent, /reply looks cut off/);
+    assert.equal(ui.editor.node.querySelectorAll(".learning-proposal").length, 0);
+    ui.edit("Assistant reply", response);
+    ui.button("Review suggestions").click(); await settle();
+    approveExternal(ui, [["flat out", ["expression", "englishMeaning"]]]);
+    ui.edit("Assistant reply", externalReply(request, []));
+    ui.button("Add approved suggestions to sheet").click(); await settle();
+    assert.equal(exchangeStep(ui), "3");
+    assert.match(ui.w.document.activeElement.textContent, /assistant reply changed/);
+    assert.deepEqual(f.data[f.key][0], original);
+    assert.equal(ui.editor.node.querySelectorAll(".learning-entry").length, 0);
+    ui.button("Back to reply").click();
+    assert.equal(exchangeStep(ui), "2");
+    assert.equal(ui.editor.node.querySelectorAll(".learning-proposal").length, 0);
+    assert.equal(ui.input("Assistant reply").value, externalReply(request, []));
+    ui.button("Discard assistant draft").click(); await settle();
+    assert.equal(exchangeStep(ui), "1");
+    assert.equal(ui.button("Discard assistant draft").hidden, true);
+  } finally { ui.editor.dispose(); ui.w.close(); }
+});
+
+test("discarding while clipboard work is pending cannot reopen the paste step or restore a discarded receipt", async () => {
+  const f = fixture(), ui = f.open();
+  let finishCopy;
+  try {
+    await settle();
+    ui.w.navigator.clipboard.writeText = () => new Promise((resolve) => { finishCopy = resolve; });
+    ui.editor.node.querySelector(".learning-exchange").open = true;
+    ui.button("Copy request").click(); await settle();
+    assert.equal(typeof finishCopy, "function");
+    ui.button("Discard assistant draft").click(); await settle();
+    finishCopy(); await settle();
+    assert.equal(exchangeStep(ui), "1");
+    assert.equal(ui.input("Learning request to copy").value, "");
+    assert.equal(ui.input("Assistant reply").value, "");
+    assert.match(ui.editor.node.textContent, /Assistant draft discarded/);
+    assert.equal(f.data[f.key][0].learningSheet, undefined);
+  } finally { ui.editor.dispose(); ui.w.close(); }
+});
+
+test("an unchanged assistant reply stays in the paste step and explains that there is nothing to add", async () => {
+  const f = fixture();
+  f.data[f.key][0].learningSheet = await buildLearningSheet(f.data[f.key][0]);
+  const original = structuredClone(f.data[f.key][0]), ui = f.open();
+  try {
+    await settle();
+    ui.editor.node.querySelector(".learning-exchange").open = true;
+    ui.button("Copy request").click(); await settle();
+    const request = requestJSON(ui);
+    ui.edit("Assistant reply", externalReply(request, request.existingEntries.map((entry) => externalEntry(entry.expression, {
+      entryId: entry.entryId, englishMeaning: entry.englishMeaning, banglaMeaning: entry.banglaMeaning, example: entry.example,
+    }))));
+    ui.button("Review suggestions").click(); await settle();
+    assert.equal(exchangeStep(ui), "2");
+    assert.equal(ui.editor.node.querySelectorAll(".learning-proposal").length, 0);
+    assert.equal(ui.button("Add approved suggestions to sheet"), undefined);
+    assert.match(ui.editor.node.textContent, /There are no changes to add/);
+    assert.deepEqual(f.data[f.key][0], original);
+  } finally { ui.editor.dispose(); ui.w.close(); }
+});
+
+test("pasting Glint's request or ordinary text explains which assistant reply is needed and preserves the paste", async () => {
+  const f = fixture(), original = structuredClone(f.data[f.key][0]), ui = f.open();
+  try {
+    await settle();
+    ui.editor.node.querySelector(".learning-exchange").open = true;
+    ui.button("Copy request").click(); await until(() => !ui.button("Copy request").disabled);
+    const request = ui.input("Learning request to copy").value;
+    for (const [pasted, message] of [[request, /Glint's request, not the assistant's reply/], [quote, /No Glint study-sheet result/]]) {
+      ui.edit("Assistant reply", pasted);
+      ui.button("Review suggestions").click(); await until(() => !ui.button("Review suggestions").disabled);
+      assert.equal(exchangeStep(ui), "2");
+      assert.match(ui.editor.node.querySelector(".exchange-status").textContent, message);
+      assert.equal(ui.input("Assistant reply").value, pasted);
+      assert.equal(ui.editor.node.querySelectorAll(".learning-proposal").length, 0);
+      assert.deepEqual(f.data[f.key][0], original);
+    }
+    assert.equal(f.messages.some((message) => message.type === "learning-sheet"), false);
+  } finally { ui.editor.dispose(); ui.w.close(); }
+});
+
+test("returning to the request while reply validation is pending suppresses obsolete results and errors", async () => {
+  const f = fixture(), ui = f.open();
+  let finishRead;
+  try {
+    await settle();
+    ui.editor.node.querySelector(".learning-exchange").open = true;
+    ui.button("Copy request").click(); await settle();
+    const request = requestJSON(ui);
+    ui.edit("Assistant reply", externalReply(request, []));
+    const originalGet = ui.w.browser.storage.local.get;
+    ui.w.browser.storage.local.get = async (keys) => {
+      if ((Array.isArray(keys) ? keys : [keys]).includes(f.key))
+        await new Promise((resolve) => { finishRead = resolve; });
+      return originalGet(keys);
+    };
+    ui.button("Review suggestions").click(); await settle();
+    assert.equal(typeof finishRead, "function");
+    ui.button("Back to request").click();
+    finishRead(); await settle();
+    assert.equal(exchangeStep(ui), "1");
+    assert.equal(ui.button("Copy request").disabled, false);
+    assert.equal(ui.editor.node.querySelectorAll(".learning-proposal").length, 0);
+    assert.doesNotMatch(ui.editor.node.querySelector(".exchange-status").textContent, /changed|no suggestions/);
+    assert.equal(ui.input("Assistant reply").value, externalReply(request, []));
+  } finally { ui.editor.dispose(); ui.w.close(); }
+});
 test("external assistant request/response survives closing the popup, enriches several entries with field approval and keeps manual work/cards", async () => {
   const f = fixture();
   f.data[f.key][0].learningSheet = await buildLearningSheet(f.data[f.key][0]);
@@ -372,26 +488,28 @@ test("external assistant request/response survives closing the popup, enriches s
     await settle();
     ui.editor.node.querySelector(".learning-exchange").open = true;
     await settle();
-    ui.button("Prepare learning request").click(); await settle();
+    ui.button("Copy request").click(); await settle();
     const request = requestJSON(ui);
     assert.equal(request.existingEntries.length, 3);
-    const response = externalReply(request, request.existingEntries.map((entry, index) => externalEntry(entry.expression, {
+    const entries = request.existingEntries.map((entry, index) => externalEntry(entry.expression, {
       entryId: entry.entryId, englishMeaning: ["What tasks are still unfinished", "Make a feature function correctly", "A small model that uses few computing resources"][index],
       example: ["What remains to be done before we leave?", "I need to get a feature working before Friday.", "We used a lightweight model for the app."][index],
-    })));
+    }));
+    const response = "Here are the updated expressions:\n" + entries.map((entry) =>
+      "```json\n" + externalReply(request, [entry]) + "\n```").join("\n\n") + "\nHope this helps.";
     ui.edit("AI assistant or model used", "My chosen assistant");
-    ui.edit("AI assistant JSON response", response); await settle();
+    ui.edit("Assistant reply", response); await settle();
     ui.editor.dispose(); ui.w.close(); ui = f.open(); await settle();
     assert.equal(ui.input("Usage notes 2").value, "Keep my unsaved note");
     ui.editor.node.querySelector(".learning-exchange").open = true; await settle();
-    assert.equal(ui.input("AI assistant JSON response").value, response);
+    assert.equal(ui.input("Assistant reply").value, response);
     assert.equal(requestJSON(ui).requestId, request.requestId);
-    ui.button("Preview assistant suggestions").click(); await settle();
+    ui.button("Review suggestions").click(); await settle();
     assert.equal(ui.editor.node.querySelectorAll(".learning-proposal").length, 3);
     assert.equal(ui.input("English meaning 2").value, "");
     assert.equal(ui.editor.node.querySelectorAll(".learning-proposal input:checked").length, 0);
     approveExternal(ui, request.existingEntries.map((entry) => [entry.expression, ["englishMeaning", "example"]]));
-    ui.button("Apply approved changes").click(); await settle();
+    ui.button("Add approved suggestions to sheet").click(); await settle();
     assert.equal(ui.input("English meaning 2").value, "Make a feature function correctly");
     assert.equal(ui.input("Usage notes 2").value, "Keep my unsaved note");
     ui.button("Save study sheet").click(); await settle();
@@ -408,22 +526,22 @@ test("external assistant creates several new source-bound entries with review of
   const f = fixture(); f.data[f.key][0].anchor.exact = "I'm flat out, but I'll give it a go.";
   const ui = f.open();
   try {
-    await settle(); ui.button("Prepare learning request").click(); await settle();
+    await settle(); ui.button("Copy request").click(); await settle();
     const request = requestJSON(ui);
-    ui.edit("AI assistant JSON response", externalReply(request, [
+    ui.edit("Assistant reply", externalReply(request, [
       externalEntry("flat out", { englishMeaning: "extremely busy", banglaMeaning: "খুব ব্যস্ত", example: "I've been flat out all morning." }),
       externalEntry("give it a go", { englishMeaning: "try something", example: "I'll give it a go tomorrow.", notes: "<img src=x onerror=alert(1)>" }),
     ]));
-    ui.button("Preview assistant suggestions").click(); await settle();
+    ui.button("Review suggestions").click(); await settle();
     assert.equal(ui.editor.node.querySelector("img"), null);
     assert.match(ui.editor.node.textContent, /<img src=x/);
     assert.equal(ui.editor.node.querySelectorAll(".learning-entry").length, 0);
     approveExternal(ui, [["flat out", ["englishMeaning"]]]);
-    ui.button("Apply approved changes").click(); await settle();
+    ui.button("Add approved suggestions to sheet").click(); await settle();
     assert.match(ui.editor.node.textContent, /Select the English expression/);
     assert.equal(ui.editor.node.querySelectorAll(".learning-entry").length, 0);
     approveExternal(ui, [["flat out", ["expression", "englishMeaning", "banglaMeaning", "example"]], ["give it a go", ["expression", "englishMeaning"]]]);
-    ui.button("Apply approved changes").click(); await settle();
+    ui.button("Add approved suggestions to sheet").click(); await settle();
     assert.equal(ui.editor.node.querySelectorAll(".learning-entry").length, 2);
     assert.equal(ui.input("Usage example 2").value, "");
     ui.button("Save study sheet").click(); await settle();
@@ -439,27 +557,27 @@ test("stale assistant responses and changes after preview cannot overwrite a sou
   const f = fixture(); f.data[f.key][0].learningSheet = await buildLearningSheet(f.data[f.key][0]);
   const ui = f.open();
   try {
-    await settle(); ui.button("Prepare learning request").click(); await settle();
+    await settle(); ui.button("Copy request").click(); await settle();
     const request = requestJSON(ui), entry = request.existingEntries[0];
-    ui.edit("AI assistant JSON response", externalReply(request, [externalEntry(entry.expression, { entryId: entry.entryId, englishMeaning: "Unfinished tasks" })]));
+    ui.edit("Assistant reply", externalReply(request, [externalEntry(entry.expression, { entryId: entry.entryId, englishMeaning: "Unfinished tasks" })]));
     ui.edit("Usage notes 1", "My newer note");
-    ui.button("Preview assistant suggestions").click(); await settle();
+    ui.button("Review suggestions").click(); await settle();
     assert.match(ui.editor.node.textContent, /changed after this request/);
     assert.equal(ui.editor.node.querySelectorAll(".learning-proposal").length, 0);
-    ui.button("Prepare learning request").click(); await settle();
+    ui.button("Copy request").click(); await settle();
     const freshRequest = requestJSON(ui);
-    ui.edit("AI assistant JSON response", externalReply(freshRequest, [externalEntry(entry.expression, { entryId: entry.entryId, englishMeaning: "Unfinished tasks" })]));
-    ui.button("Preview assistant suggestions").click(); await settle();
+    ui.edit("Assistant reply", externalReply(freshRequest, [externalEntry(entry.expression, { entryId: entry.entryId, englishMeaning: "Unfinished tasks" })]));
+    ui.button("Review suggestions").click(); await settle();
     approveExternal(ui, [[entry.expression, ["englishMeaning"]]]);
     f.data[f.key][0].note = "Changed in another browser";
-    ui.button("Apply approved changes").click(); await settle();
+    ui.button("Add approved suggestions to sheet").click(); await settle();
     assert.equal(ui.input("English meaning 1").value, "");
     assert.equal(ui.input("Usage notes 1").value, "My newer note");
     assert.equal(ui.editor.node.querySelectorAll(".learning-proposal").length, 1);
-    ui.button("Clear assistant request and response").click(); await settle();
-    assert.equal(ui.input("AI assistant JSON response").value, "");
+    ui.button("Discard assistant draft").click(); await settle();
+    assert.equal(ui.input("Assistant reply").value, "");
     assert.equal(ui.input("Usage notes 1").value, "My newer note");
-    ui.button("Apply approved changes").click(); await settle();
+    assert.equal(ui.button("Add approved suggestions to sheet"), undefined);
     assert.equal(ui.input("English meaning 1").value, "");
   } finally { ui.editor.dispose(); ui.w.close(); }
 });
@@ -471,88 +589,10 @@ test("assistant preparation refuses a recovered older draft after a saved sheet 
     await settle(); ui.edit("Usage notes 1", "My unsaved work");
     f.data[f.key][0].learningSheet.entries[0].notes = "Saved elsewhere";
     ui.editor.update(f.data[f.key][0]);
-    ui.button("Prepare learning request").click(); await settle();
+    ui.button("Copy request").click(); await settle();
     assert.match(ui.editor.node.textContent, /saved sheet changed elsewhere/);
     assert.equal(ui.input("Learning request to copy").value, "");
     assert.equal(ui.input("Usage notes 1").value, "My unsaved work");
     assert.equal(f.data[f.key][0].learningSheet.entries[0].notes, "Saved elsewhere");
   } finally { ui.editor.dispose(); ui.w.close(); }
-});
-
-function discoveryPorts(f, { capable = true } = {}) {
-  const pending = [];
-  f.data['glint-local-recall-enabled-v1'] = true;
-  f.runtime.connectNative = () => {
-    const listeners = new Set(), disconnects = new Set();
-    const port = { disconnected:false, onMessage:{addListener:fn=>listeners.add(fn),removeListener:fn=>listeners.delete(fn)}, onDisconnect:{addListener:fn=>disconnects.add(fn),removeListener:fn=>disconnects.delete(fn)}, disconnect(){port.disconnected=true;}, postMessage(message){
-      port.message=message;
-      if(message.type==='status') queueMicrotask(()=>port.reply({languageDiscovery:capable?1:undefined}));
-      else if(message.type==='models') queueMicrotask(()=>port.reply({modelManager:1,models:[],selectedModel:'qwen3-0.6b-q8'}));
-      else pending.push(port);
-    }, reply(extra){for(const fn of [...listeners]) fn({id:port.message.id,ok:true,protocol:1,taskVersion:port.message.taskVersion||1,...extra});} };
-    return port;
-  };
-  const finish = (port,chunks)=>port.reply({modelId:'qwen3-0.6b-q8',reviewModel:'Qwen3-0.6B Q8_0 / discovery-v1',discoveries:{chunks}});
-  return {pending,finish};
-}
-test('discovery adds several selected source chunks to an existing edited sheet, retains IDs and leaves review off', async()=>{
-  const f=fixture();
-  f.data[f.key][0].anchor.exact="catch up = meet and talk.\nI'm flat out, but I'll give it a go.";
-  f.data[f.key][0].learningSheet=await buildLearningSheet(f.data[f.key][0]);
-  const original=structuredClone(f.data[f.key][0]), ports=discoveryPorts(f), ui=f.open();
-  try{
-    ui.editor.node.open=true; await settle();
-    ui.edit('English meaning 1','My edited meaning');
-    ui.button('Find useful language').click(); await settle();
-    assert.equal(ports.pending[0].message.taskVersion,3);
-    const reordered = Object.fromEntries(Object.entries(f.data[f.key][0].learningSheet).reverse());
-    ui.editor.update({...f.data[f.key][0],learningSheet:reordered});
-    assert.equal(ports.pending[0].disconnected,false);
-    ports.finish(ports.pending[0],['catch up','flat out','give it a go']); await settle();
-    assert.equal(ui.editor.node.querySelectorAll('.discovery-candidate').length,3);
-    assert.equal(ui.editor.node.querySelectorAll('.discovery-candidate input:disabled').length,1);
-    assert.equal(ui.editor.node.querySelectorAll('.learning-entry').length,1);
-    // Chromium may return object keys in a different order after a write.
-    f.data[f.key][0].learningSheet=reordered;
-    ui.button('Select all new suggestions').click(); ui.button('Add selected to sheet').click(); await settle();
-    assert.equal(ui.editor.node.querySelectorAll('.learning-entry').length,3);
-    assert.equal(ui.input('English meaning 1').value,'My edited meaning');
-    assert.equal(ui.input('English meaning 2').value,'');
-    assert.match(ui.editor.node.textContent,/Review remains off/);
-    assert.equal(f.messages.some(m=>m.type==='learning-sheet'),false);
-    ui.button('Save study sheet').click(); await settle();
-    const saved=f.data[f.key][0];
-    assert.equal(saved.learningSheet.entries[0].id,original.learningSheet.entries[0].id);
-    assert.equal(saved.learningSheet.entries[0].card.id,original.learningSheet.entries[0].card.id);
-    assert.equal(saved.learningSheet.entries[1].card.enabled,false);
-    assert.equal(saved.note,original.note); assert.deepEqual(saved.review,original.review); assert.deepEqual(saved.anchor,original.anchor);
-  }finally{ui.editor.dispose();ui.w.close();}
-});
-test('discovery refuses old helpers, cancels on collapse and rejects stale source/manual edits before adding', async()=>{
-  const f=fixture(); f.data[f.key][0].anchor.exact="I'm flat out, but I'll give it a go.";
-  let ports=discoveryPorts(f,{capable:false}), ui=f.open();
-  try{
-    ui.editor.node.open=true; await settle(); ui.button('Find useful language').click(); await settle();
-    assert.equal(ports.pending.length,0); assert.match(ui.editor.node.textContent,/repair a model/);
-    ports=discoveryPorts(f);
-    ui.button('Find useful language').click(); await settle();
-    ui.editor.node.open=false; await settle(); assert.equal(ports.pending[0].disconnected,true);
-    ports.finish(ports.pending[0],['flat out']); await settle();
-    assert.equal(ui.editor.node.querySelectorAll('.discovery-candidate').length,0);
-    ui.editor.node.open=true; await settle(); ui.button('Find useful language').click(); await settle();
-    ports.finish(ports.pending[1],['flat out','give it a go']); await settle();
-    ui.button('Select all new suggestions').click();
-    f.data[f.key][0].note='Changed elsewhere';
-    ui.button('Add selected to sheet').click(); await settle();
-    assert.match(ui.editor.node.textContent,/saved source or sheet changed/);
-    assert.equal(ui.editor.node.querySelectorAll('.learning-entry').length,0);
-    ui.editor.update(f.data[f.key][0]); ui.button('Find useful language').click(); await settle();
-    ports.finish(ports.pending[2],['flat out']); await settle();
-    ui.button('Select all new suggestions').click(); ui.button('Add expression').click(); await settle();
-    ui.edit('English expression 1','My manual entry');
-    ui.button('Add selected to sheet').click(); await settle();
-    assert.equal(ui.editor.node.querySelectorAll('.learning-entry').length,1);
-    assert.equal(ui.input('English expression 1').value,'My manual entry');
-    assert.match(ui.editor.node.textContent,/sheet or source changed after discovery/);
-  }finally{ui.editor.dispose();ui.w.close();}
 });

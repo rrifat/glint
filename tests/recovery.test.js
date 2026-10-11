@@ -1,4 +1,5 @@
 import test from "node:test";
+import { countColours } from "../src/colour-filter.js";
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
 import { JSDOM } from "jsdom";
@@ -124,6 +125,7 @@ async function harness(url = "https://new-provider.example/new") {
         count: 3,
         activeCount: 3,
         archivedCount: 0,
+        colourCounts: countColours(fixtureRows()),
         updatedAt: 1,
       },
     ],

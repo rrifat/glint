@@ -2,6 +2,7 @@ import { browser } from "./browser.js";
 import { element, makeList } from "./sidebar-ui.js";
 import { LIBRARY_KEY, readConversation } from "./storage.js";
 import { COLLECTIONS_KEY, MEMBERSHIPS_KEY } from "./organisation-data.js";
+import { matchesColour } from "./colour-filter.js";
 export function membershipLookup(memberships) {
   const result = new Map();
   for (const membership of memberships) {
@@ -17,12 +18,13 @@ export function membershipLookup(memberships) {
 }
 export function inScope(
   row,
-  { archive = "active", topic = "all", source = "" } = {},
+  { archive = "active", topic = "all", source = "", colour = "" } = {},
   memberships = [],
 ) {
   if (archive !== "all" && Boolean(row.archived) !== (archive === "archived"))
     return false;
   if (source && row.conversation !== source) return false;
+  if (!matchesColour(row, colour)) return false;
   const ids =
     memberships instanceof Map
       ? [...(memberships.get(JSON.stringify([row.conversation, row.id])) || [])]
@@ -149,7 +151,7 @@ export function makeTopics({ handlers, onScope, showError }) {
         for (const row of [
           ...(await readConversation(summary.conversation)),
         ].sort((a, b) => b.createdAt - a.createdAt)) {
-          if (!inScope(row, { archive: scope.archive }, [])) continue;
+          if (!inScope(row, { archive: scope.archive, colour: scope.colour }, [])) continue;
           counts.set("all", counts.get("all") + 1);
           const ids =
             memberships.get(JSON.stringify([row.conversation, row.id])) ||
@@ -290,6 +292,11 @@ export function makeTopics({ handlers, onScope, showError }) {
     scope: () => scope,
     setArchive(archive) {
       scope.archive = archive;
+      limit = 25;
+      void refresh();
+    },
+    setColour(colour) {
+      scope.colour = colour;
       limit = 25;
       void refresh();
     },

@@ -1,6 +1,7 @@
 // Installed-extension smoke test in an isolated Chromium profile. No personal browser data is read.
 // Usage: node scripts/browser-smoke.js /path/to/chromium
 import assert from "node:assert/strict";
+import { runEditorSmoke } from "./editor-smoke-checks.js";
 import { spawn } from "node:child_process";
 import { mkdtemp, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -1283,7 +1284,7 @@ try {
         );
         await evaluate(
           sidebar,
-          `document.querySelector('.current .review-editor').scrollIntoView({block:'start'})`,
+          `(()=>{document.querySelector('.current [role=tab][data-section=review]').click();document.querySelector('.current .review-editor').scrollIntoView({block:'start'})})()`,
         );
         const shot = await command("Page.captureScreenshot", {}, sidebar);
         await writeFile(
@@ -1511,6 +1512,7 @@ try {
       await evaluate(sidebar, `document.querySelector('.search-result .editor').open=true`);
       await until(() => evaluate(sidebar, `!!document.querySelector('.search-result .remove')`));
       assert.equal(await evaluate(sidebar, `!!document.querySelector('.search-result .collection-picker') && !!document.querySelector('.search-result .review-editor') && !!document.querySelector('.search-result .saved-context')`), true);
+      await until(() => evaluate(sidebar, `document.querySelector('.search-result .save-note').disabled===false`));
       const searchNote = 'Full note saved through the shared search card. '.repeat(10);
       await evaluate(sidebar, `const note=document.querySelector('.search-result [aria-label="Highlight note"]');note.value=${JSON.stringify(searchNote)};note.dispatchEvent(new Event('input'));document.querySelector('.search-result .save-note').click()`);
       await until(async () => (await send({type:'export'})).backup.annotations.some(a=>a.id.startsWith('search-delete-') && a.note===searchNote));
@@ -1524,6 +1526,26 @@ try {
       await until(() => evaluate(sidebar, `document.querySelectorAll('.search-result').length===0`));
       assert.ok((await send({type:'export'})).backup.annotations.some(a=>a.id===reviewRow.id));
       console.log('PASS: installed shared search card deletion and confirmed bulk deletion refresh results and preserve other records.');
+      if (process.argv.includes("--editor")) await runEditorSmoke({
+        evaluate: (expression) => evaluate(sidebar, expression),
+        copyRequest: async (card) => {
+          const point = await evaluate(sidebar, `(()=>{const button=[...${card}.querySelectorAll('button')].find(button=>button.textContent==='Copy request');button.scrollIntoView({block:'center'});const rect=button.getBoundingClientRect();return {x:rect.x+rect.width/2,y:rect.y+rect.height/2}})()`);
+          for (const type of ["mousePressed", "mouseReleased"])
+            await command("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 }, sidebar);
+        },
+        row: { ...reviewRow, review: undefined, color: "yellow", createdAt: Date.now() },
+        capture: async (name, card) => {
+          for (const theme of ["light", "dark"]) for (const width of [380, 240]) {
+            await command("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false }, sidebar);
+            await command("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: theme }] }, sidebar);
+            await new Promise((resolve) => setTimeout(resolve, 160));
+            await evaluate(sidebar, card ? `${card}.querySelector('.editor-workspace').scrollIntoView({block:'start'})` : "window.scrollTo(0,0)");
+            assert.equal(await evaluate(sidebar, "document.documentElement.scrollWidth<=innerWidth"), true);
+            const shot = await command("Page.captureScreenshot", {}, sidebar);
+            await writeFile(join(work, `editor-${name}-${theme}-${width}.png`), Buffer.from(shot.data, "base64"));
+          }
+        },
+      });
       console.log(`Isolated test profile and generated exports: ${work}`);
     }
   }

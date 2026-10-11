@@ -137,31 +137,22 @@ const row = {
     truncated: [],
   },
 };
-test("general highlights prioritise source, notes, topics and review, with optional English tools and independent saving", async () => {
+test("editor tabs separate workflows and preserve source, notes, topics, review and independent sheet saving", async () => {
   const f = fixture(row);
   try {
     await settle();
     const learning = f.card.node.querySelector(".learning-editor");
-    assert.equal(learning.open, false);
+    assert.equal(learning.closest("[role=tabpanel]").hidden, true);
     assert.equal(
       f.card.node.querySelector(".review-editor").contains(learning),
       false,
     );
-    const sections = [...f.editor.children].filter((node) =>
-      node.matches(
-        ".note, .collection-picker, .review-editor, .editor-footer, .learning-editor",
-      ),
-    );
-    assert.deepEqual(
-      sections.map((node) => node.className),
-      [
-        "note",
-        "collection-picker",
-        "review-editor",
-        "editor-footer",
-        "learning-editor",
-      ],
-    );
+    const panels = [...f.editor.querySelectorAll("[role=tabpanel]")];
+    assert.deepEqual(panels.map((panel) => panel.dataset.section), ["note", "topics", "review", "english"]);
+    assert.equal(panels.filter((panel) => !panel.hidden).length, 1);
+    assert.equal(f.card.node.querySelector(".local-recall"), null);
+    assert.equal(f.card.node.querySelector(".learning-ai"), null);
+    assert.equal(f.card.node.querySelector(".language-discovery"), null);
     assert.doesNotMatch(f.card.node.textContent, /Legacy review/);
     const context = f.card.node.querySelector(".saved-context");
     context.open = true;
@@ -170,6 +161,16 @@ test("general highlights prioritise source, notes, topics and review, with optio
     context.querySelector("button").click();
     assert.equal(f.jumps[0].id, row.id);
     f.edit("Highlight note", "Use this when designing import recovery.");
+    const reviewTab = f.editor.querySelector('[role=tab][data-section="review"]');
+    reviewTab.click();
+    assert.equal(f.editor.querySelector('[role=tabpanel][data-section="note"]').hidden, true);
+    assert.equal(f.editor.querySelector('[role=tabpanel][data-section="review"]').hidden, false);
+    assert.equal(f.card.node.querySelector('[aria-label="Highlight note"]').value, "Use this when designing import recovery.");
+    reviewTab.dispatchEvent(new f.w.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    assert.equal(f.w.document.activeElement.dataset.section, "topics");
+    assert.equal(f.editor.querySelector('[role=tabpanel][data-section="topics"]').hidden, false);
+    assert.equal(f.editor.querySelector('[role=tab][aria-selected="true"]').dataset.section, "topics");
+    reviewTab.click();
     f.edit("Recall question", "What does rollback do?");
     f.edit("Recall answer", "It cancels pending changes together.");
     const topic = f.card.node.querySelector(".collection-options input");
@@ -190,7 +191,7 @@ test("general highlights prioritise source, notes, topics and review, with optio
     assert.deepEqual(saved.context, row.context);
     assert.equal(saved.learningSheet, undefined);
     assert.equal(f.data["glint-memberships-v1"][0].collectionId, "research");
-    assert.equal(learning.open, false);
+    assert.equal(learning.closest("[role=tabpanel]").hidden, true);
     assert.equal(
       f.messages.some((message) => message.type === "learning-sheet"),
       false,
@@ -199,7 +200,7 @@ test("general highlights prioritise source, notes, topics and review, with optio
     f.close();
   }
 });
-test("collapsed English sheet exposes saved entries and unsaved state without overwriting general notes or review", async () => {
+test("switching English and note tabs preserves unsaved sheets and their independent save rules", async () => {
   const initial = {
     ...row,
     id: "english",
@@ -218,11 +219,11 @@ test("collapsed English sheet exposes saved entries and unsaved state without ov
     await settle();
     const learning = f.card.node.querySelector(".learning-editor"),
       state = learning.querySelector(".learning-summary-state");
-    assert.equal(learning.open, false);
+    assert.equal(learning.closest("[role=tabpanel]").hidden, true);
     assert.equal(state.textContent, "1 expression");
-    learning.open = true;
+    f.editor.querySelector('[role=tab][data-section="english"]').click();
     f.edit("Usage notes 1", "Try this in conversation.");
-    learning.open = false;
+    f.editor.querySelector('[role=tab][data-section="note"]').click();
     await settle();
     assert.match(state.textContent, /1 expression · Unsaved/);
     f.edit("Highlight note", "New general note");
@@ -233,7 +234,7 @@ test("collapsed English sheet exposes saved entries and unsaved state without ov
       f.card.node.textContent,
       /Note, topics and review saved · Unsaved expression sheet/,
     );
-    learning.open = true;
+    f.editor.querySelector('[role=tab][data-section="english"]').click();
     const click = (text) =>
       [...learning.querySelectorAll("button")]
         .find((button) => button.textContent === text)

@@ -16,6 +16,8 @@ import { join, resolve } from "node:path";
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 
+throw new Error("The local AI editor controls have been retired after failing usefulness checks. Use scripts/browser-smoke.js --editor for the supported UI, or a standalone native evaluator for model research.");
+
 const executable =
   process.argv[2] || "/Applications/Helium.app/Contents/MacOS/Helium";
 const assets = process.argv[3];

@@ -1029,19 +1029,34 @@ button.archive-highlight {
     padding: 0 12px 12px;
 }
 .recall-model-picker {
-  flex: 1 0 100%;
-  min-width: 0;
-  display: grid;
-  gap: 8px;
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+    flex: 1 0 100%;
+    min-width: 0;
+    display: grid;
+    gap: 8px;
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
 }
-.recall-model-picker .review-field { min-width: 0; }
-.recall-model-picker select { width: 100%; min-width: 0; max-width: none; }
-.recall-model-picker p { margin: 0; }
-.recall-model-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.recall-model-actions a { overflow-wrap: anywhere; }
+.recall-model-picker .review-field {
+    min-width: 0;
+}
+.recall-model-picker select {
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+}
+.recall-model-picker p {
+    margin: 0;
+}
+.recall-model-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+.recall-model-actions a {
+    overflow-wrap: anywhere;
+}
 .local-recall-body > p,
 .recall-proposal {
     flex: 1 1 100%;
@@ -1156,15 +1171,46 @@ button.delete-highlight:hover {
     font-weight: 500;
     background: var(--surface);
 }
-.recall-task-settings{flex:1 0 100%;min-width:0;display:grid;gap:10px;padding:12px;border:1px solid var(--line);border-radius:10px}
-.recall-task-settings .review-field{display:grid;gap:6px;margin:0}
-.recall-task-settings select,.recall-task-settings textarea{width:100%;min-width:0;max-width:none}
-.recall-expression-settings{display:grid;gap:10px}
-.recall-expression-settings[hidden]{display:none}
-.recall-advanced>summary{padding:8px 0}
-.recall-advanced[open]>.review-field{margin-top:10px}
-.recall-advanced button{margin-top:10px}
-.recall-expression-source p{white-space:pre-wrap;overflow-wrap:anywhere}
+.recall-task-settings {
+    flex: 1 0 100%;
+    min-width: 0;
+    display: grid;
+    gap: 10px;
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+}
+.recall-task-settings .review-field {
+    display: grid;
+    gap: 6px;
+    margin: 0;
+}
+.recall-task-settings select,
+.recall-task-settings textarea {
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+}
+.recall-expression-settings {
+    display: grid;
+    gap: 10px;
+}
+.recall-expression-settings[hidden] {
+    display: none;
+}
+.recall-advanced > summary {
+    padding: 8px 0;
+}
+.recall-advanced[open] > .review-field {
+    margin-top: 10px;
+}
+.recall-advanced button {
+    margin-top: 10px;
+}
+.recall-expression-source p {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
 
 /* Combined learning sheets share the existing palette and disclosure icons. */
 .learning-editor {
@@ -1195,38 +1241,390 @@ button.delete-highlight:hover {
     font-weight: 400;
     overflow-wrap: anywhere;
 }
-.learning-editor[open] > .learning-summary { margin-bottom: 12px; }
-.learning-editor > button { margin: 4px 4px 4px 0; }
-.learning-entries, .learning-proposals { display: grid; gap: 12px; margin: 12px 0; }
-.learning-entry, .learning-proposal {
+.learning-editor[open] > .learning-summary {
+    margin-bottom: 12px;
+}
+.learning-editor > button {
+    margin: 4px 4px 4px 0;
+}
+.learning-entries,
+.learning-proposals {
+    display: grid;
+    gap: 12px;
+    margin: 12px 0;
+}
+.learning-entries:empty {
+    display: none;
+}
+.learning-entry,
+.learning-proposal {
     padding: 12px;
     border: 1px solid var(--line);
     border-radius: 9px;
     background: var(--bg);
     min-width: 0;
 }
-.learning-entry-heading { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
-.learning-entry textarea, .learning-entry select, .learning-ai textarea, .learning-ai select, .learning-exchange textarea, .learning-exchange input:not([type=checkbox]) {
-    width: 100%; min-width: 0; max-width: 100%;
+.learning-entry-heading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 12px;
 }
-.learning-entry .review-field { margin: 10px 0; }
-.learning-card-settings { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 12px; }
-.learning-card-settings > * { margin-top: 8px; }
-.learning-answer, .learning-source p, .learning-proposal span { overflow-wrap: anywhere; white-space: pre-wrap; }
-.learning-entry > button { margin: 6px 4px 0 0; }
-.learning-proposal label { display: flex; align-items: flex-start; gap: 8px; margin-top: 10px; }
-.learning-proposal input { flex: none; }
-.learning-source, .learning-ai, .learning-exchange { margin-top: 12px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
-.learning-ai > *:not(summary), .learning-exchange > *:not(summary) { margin-top: 10px; }
-.learning-exchange textarea[readonly] { font: 11px/1.5 ui-monospace, monospace; }
-.learning-sheet-text { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
-.learning-entry > summary { font-weight: 650; overflow-wrap: anywhere; }
-.learning-entry[open] > summary { margin-bottom: 12px; }
-.language-discovery { margin: 14px 0; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--field); min-width: 0; }
-.language-discovery h4 { margin: 0 0 8px; }
-.language-discovery > button { margin: 4px 4px 4px 0; }
-.discovery-results { display: grid; gap: 10px; }
-.discovery-candidate { padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); min-width: 0; }
-.discovery-candidate label { display: flex; align-items: flex-start; gap: 8px; overflow-wrap: anywhere; }
-.discovery-candidate input { flex: none; margin-top: 4px; }
-.discovery-sentence { white-space: pre-wrap; overflow-wrap: anywhere; }
+.learning-entry textarea,
+.learning-entry select,
+.learning-ai textarea,
+.learning-ai select,
+.learning-exchange textarea,
+.learning-exchange input:not([type="checkbox"]) {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+}
+.learning-entry .review-field {
+    margin: 10px 0;
+}
+.learning-card-settings {
+    border-top: 1px solid var(--line);
+    padding-top: 8px;
+    margin-top: 12px;
+}
+.learning-card-settings > * {
+    margin-top: 8px;
+}
+.learning-answer,
+.learning-source p,
+.learning-proposal span {
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+}
+.learning-entry > button {
+    margin: 6px 4px 0 0;
+}
+.learning-proposal label {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin-top: 10px;
+}
+.learning-proposal input {
+    flex: none;
+}
+.learning-source,
+.learning-ai,
+.learning-exchange {
+    margin-top: 12px;
+    padding: 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    min-width: 0;
+}
+.learning-ai > *:not(summary),
+.learning-exchange > *:not(summary) {
+    margin-top: 10px;
+}
+.learning-exchange textarea[readonly] {
+    font:
+        11px/1.5 ui-monospace,
+        monospace;
+}
+.exchange-progress {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    list-style: none;
+    padding: 4px;
+    gap: 4px;
+    background: var(--field);
+    border-radius: 8px;
+}
+.exchange-progress li {
+    padding: 7px 3px;
+    white-space: nowrap;
+    color: var(--muted);
+    text-align: center;
+    font-size: 11px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+}
+.exchange-progress li[aria-current="step"] {
+    color: var(--text);
+    border-color: var(--line);
+    background: var(--surface);
+    font-weight: 650;
+}
+.exchange-step {
+    min-width: 0;
+}
+.learning-exchange > summary {
+    font-weight: 600;
+}
+.exchange-step h4 {
+    margin: 14px 0 8px;
+}
+.exchange-step > p {
+    line-height: 1.5;
+}
+.exchange-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+}
+.exchange-options,
+.exchange-request {
+    padding: 10px 0;
+    margin: 10px 0;
+    border-top: 1px solid var(--line);
+}
+.exchange-request textarea {
+    margin-top: 10px;
+}
+.exchange-options .review-field {
+    margin: 10px 0;
+}
+.exchange-status:empty,
+.learning-proposals:empty,
+.learning-proposals > [role="alert"]:empty {
+    display: none;
+}
+.learning-proposal-kind {
+    margin: 6px 0 12px;
+    font-size: 11px;
+}
+.learning-proposal-source {
+    margin: 8px 0;
+}
+.learning-proposal-source p {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.learning-proposal-field > span {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+}
+.learning-proposal-field > input {
+    margin-top: 3px;
+}
+.learning-proposal-field strong {
+    font-size: 11px;
+}
+.learning-proposal-value {
+    line-height: 1.5;
+}
+.learning-proposal-field small {
+    line-height: 1.5;
+}
+.learning-proposals > button {
+    justify-self: start;
+}
+.learning-proposals > [role="alert"]:not(:empty) {
+    color: var(--danger);
+}
+.learning-sheet-text {
+    font: inherit;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.learning-entry > summary {
+    font-weight: 650;
+    overflow-wrap: anywhere;
+}
+.learning-entry[open] > summary {
+    margin-bottom: 12px;
+}
+
+/* One editor workflow at a time; drafts stay mounted in the inactive panels. */
+.editor-workspace {
+    margin-top: 14px;
+    min-width: 0;
+}
+.editor-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+    padding: 4px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--field);
+}
+.editor .editor-tab {
+    margin: 0;
+    min-width: 0;
+    background: transparent;
+    border-color: transparent;
+    color: var(--muted);
+    font-weight: 600;
+    padding: 8px 6px;
+    white-space: normal;
+}
+.editor .editor-tab[aria-selected="true"] {
+    background: var(--surface);
+    border-color: var(--line);
+    color: var(--text);
+    box-shadow: var(--shadow);
+}
+.editor-panel {
+    min-width: 0;
+    padding-top: 14px;
+}
+.editor-panel > .actions {
+    margin-top: 0;
+    padding-top: 0;
+    border: 0;
+}
+.editor-panel > .collection-picker {
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+.editor-panel > .review-editor {
+    margin: 0;
+}
+.editor-panel > .learning-editor {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+}
+.learning-editor > .learning-summary {
+    margin: 0 0 10px;
+    padding: 0;
+    font-size: 13px;
+}
+.learning-editor > .muted:empty {
+    display: none;
+}
+.learning-toolbar,
+.learning-footer {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 12px 0;
+}
+.learning-exports {
+    margin-top: 12px;
+    padding: 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+}
+.learning-exports > button {
+    margin: 10px 6px 0 0;
+}
+.learning-card-settings > summary {
+    font-weight: 600;
+}
+.learning-card-settings[open] > summary {
+    margin-bottom: 10px;
+}
+.learning-card-settings .review-toggle {
+    margin-top: 12px;
+}
+
+.highlight-filters {
+    margin: 0 0 16px;
+    min-width: 0;
+}
+.filter-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+}
+.filter-fields label {
+    min-width: 0;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+}
+.filter-fields select {
+    display: block;
+    width: 100%;
+    max-width: none;
+    margin-top: 5px;
+}
+.clear-colour-filter {
+    margin-top: 8px;
+}
+.colour-labels {
+    margin-top: 10px;
+}
+.colour-labels > summary {
+    font-size: 11px;
+    color: var(--muted);
+}
+.colour-labels-body {
+    padding-top: 8px;
+}
+.colour-label-fields {
+    display: grid;
+    gap: 10px;
+}
+.colour-label-row {
+    display: grid;
+    grid-template-columns: 14px minmax(0, 1fr);
+    align-items: center;
+    gap: 4px 8px;
+    font-size: 11px;
+    color: var(--muted);
+}
+.filter-swatch {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    border: 1px solid #80808060;
+}
+.colour-label-row input {
+    grid-column: 1 / -1;
+    min-width: 0;
+    width: 100%;
+}
+.colour-label-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+}
+@media (max-width: 300px) {
+    .filter-fields {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+.language-discovery {
+    margin: 14px 0;
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--field);
+    min-width: 0;
+}
+.language-discovery h4 {
+    margin: 0 0 8px;
+}
+.language-discovery > button {
+    margin: 4px 4px 4px 0;
+}
+.discovery-results {
+    display: grid;
+    gap: 10px;
+}
+.discovery-candidate {
+    padding: 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface);
+    min-width: 0;
+}
+.discovery-candidate label {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    overflow-wrap: anywhere;
+}
+.discovery-candidate input {
+    flex: none;
+    margin-top: 4px;
+}
+.discovery-sentence {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}

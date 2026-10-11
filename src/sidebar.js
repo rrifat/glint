@@ -15,6 +15,8 @@ import { makeRecovery } from "./recovery-ui.js";
 import { makeSearch } from "./sidebar-search.js";
 import { SYNC_KEY } from "./local-sync.js";
 import { SAVED_COLORS_KEY } from "./saved-colors.js";
+import { makeColourFilter } from "./colour-filter-ui.js";
+import { COLOUR_LABELS_KEY, summaryCount } from "./colour-filter.js";
 
 const app = document.getElementById("app");
 const isPopup = location.search === "?popup";
@@ -37,6 +39,7 @@ const handlers = {
   drafts,
   sourceLink,
   enrich,
+  colourLabels: () => colourFilter.labels(),
   organisationSaved: async () => {
     await refresh();
     search.refresh();
@@ -137,7 +140,7 @@ for (const [value, text] of [
   ["all", "All highlights"],
 ])
   archiveSelect.append(element("option", { text, attrs: { value } }));
-navigation.append(sourceButton, topicsButton, reviewButton, archiveSelect);
+navigation.append(sourceButton, topicsButton, reviewButton);
 const topics = makeTopics({
   handlers,
   showError,
@@ -151,7 +154,7 @@ function renderView() {
   library.hidden = activeView !== "sources" || search.active();
   topics.node.hidden = activeView !== "topics" || search.active();
   review.node.hidden = activeView !== "review";
-  search.node.hidden = archiveSelect.hidden = activeView === "review";
+  search.node.hidden = colourFilter.node.hidden = activeView === "review";
   reviewButton.setAttribute("aria-pressed", String(activeView === "review"));
   sourceButton.setAttribute("aria-pressed", String(activeView === "sources"));
   topicsButton.setAttribute("aria-pressed", String(activeView === "topics"));
@@ -204,8 +207,23 @@ const search = makeSearch({
     const scope = {
       archive: archiveFilter,
       topic: activeView === "topics" ? topics.scope().topic : "all",
+      colour: colourFilter.value(),
     };
     return (row) => inScope(row, scope, memberships);
+  },
+});
+const colourFilter = makeColourFilter({
+  archiveSelect,
+  showError,
+  onChange(colour) {
+    topics.setColour(colour);
+    search.refresh();
+    scheduleRefresh();
+  },
+  onLabels() {
+    if (currentList.node.querySelector(".highlight-card") || library.open) scheduleRefresh();
+    search.refresh();
+    void topics.refresh();
   },
 });
 const sites = new Map();
@@ -280,6 +298,7 @@ if (browser.runtime.getURL)
 content.append(
   notice,
   navigation,
+  colourFilter.node,
   search.node,
   reuse.node,
   topics.node,
@@ -321,9 +340,10 @@ async function refresh() {
         )
       : [];
     const rows = allRows.filter((row) =>
-      inScope(row, { archive: archiveFilter }),
+      inScope(row, { archive: archiveFilter, colour: colourFilter.value() }),
     );
     if (version !== refreshVersion) return;
+    colourFilter.updateRows(allRows);
     recovery.setTarget(
       context && context.supported !== false && /^https?:\/\//.test(tab.url)
         ? { tabId: tab.id, url: tab.url, conversation: context.conversation }
@@ -360,8 +380,11 @@ async function refresh() {
       empty.textContent =
         "Highlights are unavailable on this page. Open a regular website to get started.";
     } else if (!rows.length) {
-      empty.textContent = "Select a passage to keep it here.";
-      empty.append(
+      empty.textContent = colourFilter.value()
+        ? "No highlights match this colour in the current conversation. Choose All colours to see the other highlights."
+        : archiveFilter !== "active" ? "No highlights match this view in the current conversation."
+          : "Select a passage to keep it here.";
+      if (!colourFilter.value() && archiveFilter === "active") empty.append(
         element("small", { text: "Pick a colour, or press Alt + Shift + H." }),
       );
     }
@@ -379,6 +402,8 @@ function conversationView(summary) {
   const count = element("span", { className: "count" });
   heading.append(name, count);
   const body = element("div", { className: "conversation-body" });
+  const noMatches = element("p", { className: "muted", text: "No highlights match these filters." });
+  noMatches.hidden = true;
   node.append(heading, body);
   let list = null,
     version = 0,
@@ -404,15 +429,23 @@ function conversationView(summary) {
               className: "muted",
               text: "Select a quote to open its page.",
             }),
+            noMatches,
             list.node,
           );
         }
-        list.update(
-          rows.filter((row) => inScope(row, { archive: archiveFilter })),
-        );
+        const filtered = rows.filter((row) => inScope(row, { archive: archiveFilter, colour: colourFilter.value() }));
+        list.update(filtered);
+        count.textContent = String(filtered.length);
+        noMatches.hidden = filtered.length > 0;
       } catch (error) {
         showError(error);
       }
+    },
+    dispose() {
+      ++version;
+      list?.dispose();
+      list = null;
+      body.replaceChildren();
     },
   };
   node.addEventListener("toggle", () => {
@@ -440,7 +473,10 @@ function renderLibrary() {
     [...groups.values()].flat().map((item) => item.conversation),
   );
   for (const id of conversations.keys())
-    if (!valid.has(id)) conversations.delete(id);
+    if (!valid.has(id)) {
+      conversations.get(id).dispose();
+      conversations.delete(id);
+    }
   for (const host of sites.keys()) if (!groups.has(host)) sites.delete(host);
   const nodes = [];
   for (const [host, items] of groups) {
@@ -497,12 +533,7 @@ async function refreshLibrary() {
     summaries = result.summaries
       .map((item) => ({
         ...item,
-        count:
-          archiveFilter === "all"
-            ? item.count
-            : archiveFilter === "archived"
-              ? item.archivedCount || 0
-              : (item.activeCount ?? item.count),
+        count: summaryCount(item, archiveFilter, colourFilter.value()),
       }))
       .filter((item) => item.count > 0);
     renderLibrary();
@@ -671,6 +702,13 @@ browser.tabs.onUpdated.addListener((tabId, info) => {
 });
 browser.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
+  if (changes[LIBRARY_KEY]) colourFilter.libraryChanged();
+  if (changes[COLOUR_LABELS_KEY]) {
+    colourFilter.updateLabels(changes[COLOUR_LABELS_KEY].newValue);
+    scheduleRefresh();
+    search.refresh();
+    void topics.refresh();
+  }
   if (
     changes[REVIEW_EVENTS_KEY] ||
     Object.keys(changes).some((key) => key.startsWith("annotations:"))

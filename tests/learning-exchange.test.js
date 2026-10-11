@@ -163,12 +163,12 @@ test("invalid, mismatched, invented, duplicated and oversized assistant response
   assert.throws(
     () =>
       readLearningResponse(
-        "Advice first\n" + response(receipt, []),
+        "Ordinary explanation without a study-sheet result",
         receipt,
         row,
         sheet,
       ),
-    /one JSON/,
+    /No Glint study-sheet result/,
   );
   assert.equal(
     readLearningResponse(
@@ -180,4 +180,87 @@ test("invalid, mismatched, invented, duplicated and oversized assistant response
     0,
   );
   assert.deepEqual(sheet, original);
+});
+
+test("assistant prose, code-copy labels and Markdown fences preserve exact JSON fields", async () => {
+  const sheet = await buildLearningSheet(row), { receipt } = await prepareLearningExchange(row, sheet);
+  const notes = 'Keep {braces}, [brackets], "quotes", a \\slash and\na new line unchanged.';
+  const payload = response(receipt, [item("play it by ear", { notes, banglaMeaning: "পরিস্থিতি অনুযায়ী ঠিক করা" })]);
+  for (const reply of [
+    "Here is your result:\n" + payload + "\nHope this helps.",
+    "json\nCopy code\n" + payload,
+    "Here is [your sheet](https://example.com):\n" + payload,
+    "Here you go:\r\n  ```JSON\r\n" + payload + "\r\n  ```\r\nAll done.",
+    "Result:\n~~~~json\n" + payload + "\n~~~~\nCheck the suggestions.",
+  ]) {
+    const proposals = readLearningResponse(reply, receipt, row, sheet);
+    assert.equal(proposals.length, 1);
+    assert.equal(proposals[0].entry.expression, "play it by ear");
+    assert.equal(proposals[0].entry.notes, notes);
+    assert.equal(proposals[0].entry.banglaMeaning, "পরিস্থিতি অনুযায়ী ঠিক করা");
+    assert.equal(proposals[0].entry.card.enabled, false);
+  }
+});
+
+test("separate matching envelopes combine in order with every entry and request validated", async () => {
+  const sheet = await buildLearningSheet(row), original = structuredClone(sheet);
+  const { receipt } = await prepareLearningExchange(row, sheet);
+  const first = response(receipt, [item("turned down", { entryId: sheet.entries[0].id, englishMeaning: "refused an offer" })]);
+  const second = response(receipt, [item("play it by ear", { englishMeaning: "decide as the situation develops" })]);
+  for (const reply of [
+    first + "\n" + second,
+    "Existing expression:\n```json\n" + first + "\n```\nNew expression:\n```json\n" + second + "\n```\nDone.",
+    `[${first},${second}]`,
+    `Here is the sheet:\n[${first},${second}]\nAll done.`,
+  ]) {
+    const proposals = readLearningResponse(reply, receipt, row, sheet);
+    assert.equal(proposals.length, 2);
+    assert.equal(proposals[0].existingId, sheet.entries[0].id);
+    assert.equal(proposals[0].entry.card.id, sheet.entries[0].card.id);
+    assert.equal(proposals[1].entry.expression, "play it by ear");
+    assert.equal(proposals[1].entry.card.enabled, false);
+  }
+  assert.deepEqual(sheet, original);
+  const wrong = JSON.parse(second);
+  for (const key of ["requestId", "sourceRevision", "sheetRevision"])
+    assert.throws(() => readLearningResponse(first + "\n" + JSON.stringify({ ...wrong, [key]: "wrong" }), receipt, row, sheet), /does not match/);
+  assert.throws(() => readLearningResponse(second + "\n" + second, receipt, row, sheet), /repeats/);
+  assert.throws(() => readLearningResponse(first + '\n{"entries":[]}', receipt, row, sheet), /does not match/);
+  assert.deepEqual(sheet, original);
+});
+
+test("truncated or invalid sibling blocks are rejected rather than partially imported or repaired", async () => {
+  const sheet = await buildLearningSheet(row), original = structuredClone(sheet);
+  const { receipt } = await prepareLearningExchange(row, sheet);
+  const valid = response(receipt, [item("play it by ear")]);
+  for (const reply of [
+    valid + '\n{"unfinished":',
+    "```json\n" + valid,
+    "Some prose:\n[" + valid,
+    valid + "\n```json\n" + valid,
+  ]) assert.throws(() => readLearningResponse(reply, receipt, row, sheet), /cut off/);
+  for (const reply of [
+    valid + '\n{"bad":true,}',
+    "```json\n" + valid + "\n```\n```json\n{bad}\n```",
+    "Here is the result:\n" + valid.replace('"entries":', '"entries"='),
+    valid + "}",
+  ]) assert.throws(() => readLearningResponse(reply, receipt, row, sheet), /invalid JSON/);
+  assert.deepEqual(sheet, original);
+});
+
+test("copied requests and unbound entry lists give errors instead of borrowing the current request metadata", async () => {
+  const sheet = await buildLearningSheet(row), { receipt, prompt } = await prepareLearningExchange(row, sheet);
+  const request = prompt.split("SOURCE JSON:\n")[1];
+  for (const pasted of [prompt, request, "You asked for this:\n```json\n" + request + "\n```"])
+    assert.throws(() => readLearningResponse(pasted, receipt, row, sheet), /Glint's request, not the assistant's reply/);
+  for (const pasted of [JSON.stringify([item("play it by ear")]), '```json\n' + JSON.stringify(item("play it by ear")) + '\n```'])
+    assert.throws(() => readLearningResponse(pasted, receipt, row, sheet), /does not match/);
+});
+
+test("combined assistant results keep the existing byte, block and entry bounds", async () => {
+  const sheet = await buildLearningSheet(row), { receipt } = await prepareLearningExchange(row, sheet);
+  assert.throws(() => readLearningResponse(Array.from({ length: 33 }, () => response(receipt, [])).join("\n"), receipt, row, sheet), /too many result blocks/);
+  const many = response(receipt, Array.from({ length: 32 }, () => item("play it by ear")));
+  assert.throws(() => readLearningResponse(many + "\n" + response(receipt, [item("play it by ear")]), receipt, row, sheet), /more than 32 entries/);
+  assert.throws(() => readLearningResponse("Intro " + "x".repeat(128 * 1024) + response(receipt, []), receipt, row, sheet), /128 KiB/);
 });

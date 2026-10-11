@@ -1,9 +1,11 @@
 import { readDraft, writeDraft } from "./editor-drafts.js";
 import { makeReviewEditor } from "./review-ui.js";
 import { makeCollectionPicker } from "./collection-picker.js";
-import { COLORS, colorValue, colorName } from "./colors.js";
+import { COLORS, colorValue } from "./colors.js";
 import { loadSavedColors, deleteSavedColor } from "./saved-colors.js";
 import { legacySource } from "./sources.js";
+import { makeEditorTabs } from "./editor-tabs.js";
+import { colourCaption } from "./colour-filter.js";
 
 export function element(tag, { className, text, attrs = {}, on = {} } = {}) {
   const node = document.createElement(tag);
@@ -43,6 +45,7 @@ export function makeCard(
     editId,
     current = false,
     showSource = false,
+    colourLabels = () => ({}),
   },
 ) {
   let annotation = initial;
@@ -92,9 +95,23 @@ export function makeCard(
       collectionPicker = makeCollectionPicker(annotation, () => {
         if (noteStatus) noteStatus.textContent = "Unsaved";
       });
-      reviewEditor = makeReviewEditor(annotation, (unsaved) => {
-        if (noteStatus) noteStatus.textContent = unsaved === false && !drafts.has(draftKey) && !collectionPicker?.dirty() && !reviewEditor?.changed() ? "Saved" : "Unsaved";
-      }, { jump });
+      reviewEditor = makeReviewEditor(
+        annotation,
+        (unsaved) => {
+          if (noteStatus)
+            noteStatus.textContent =
+              drafts.has(draftKey) ||
+              collectionPicker?.dirty() ||
+              reviewEditor?.commonChanged()
+                ? "Unsaved highlight changes"
+                : reviewEditor?.changed()
+                  ? "Unsaved study sheet changes"
+                  : unsaved === false
+                    ? "Saved"
+                    : "Unsaved";
+        },
+        { jump },
+      );
     }
     if (current && legacySource(annotation) && sourceLink) {
       const choices = element("div", { className: "source-choice" });
@@ -168,7 +185,10 @@ export function makeCard(
     select = element("select", { attrs: { "aria-label": "Highlight colour" } });
     for (const color of COLORS)
       select.append(
-        element("option", { text: colorName(color), attrs: { value: color } }),
+        element("option", {
+          text: colourCaption(color, colourLabels()),
+          attrs: { value: color },
+        }),
       );
     select.append(
       element("option", { text: "Custom…", attrs: { value: "custom" } }),
@@ -189,13 +209,18 @@ export function makeCard(
       try {
         const colors = await loadSavedColors();
         if (version !== colourLoadVersion) return;
+        for (const option of select.options)
+          if (COLORS.includes(option.value))
+            option.textContent = colourCaption(option.value, colourLabels());
         const value = customColourSelected ? "custom" : annotation.color;
         for (const option of select.querySelectorAll("[data-saved]"))
           option.remove();
         for (const color of colors)
           select.append(
             element("option", {
-              text: `Saved ${color}`,
+              text: colourLabels()[colorValue(color)]
+                ? colourCaption(color, colourLabels())
+                : `Saved ${color}`,
               attrs: { value: color, "data-saved": "" },
             }),
           );
@@ -270,11 +295,15 @@ export function makeCard(
         on: { click: () => void change(annotation, {}, "delete") },
       }),
     );
-    const noteLabel = element("label", { className: "note", text: "Your note or takeaway" });
+    const noteLabel = element("label", {
+      className: "note",
+      text: "Your note or takeaway",
+    });
     note = element("textarea", {
       attrs: {
         "aria-label": "Highlight note",
-        placeholder: "Why did you save this? Add an idea, takeaway or something to try.",
+        placeholder:
+          "Why did you save this? Add an idea, takeaway or something to try.",
         rows: "2",
       },
     });
@@ -333,6 +362,12 @@ export function makeCard(
         },
       },
     });
+    if (collectionPicker) {
+      saveNote.disabled = true;
+      void collectionPicker.ready.then(() => {
+        saveNote.disabled = false;
+      });
+    }
     note.addEventListener("input", () => {
       drafts.set(draftKey, note.value);
       void writeDraft(annotation, "note", note.value).catch((error) => {
@@ -343,15 +378,33 @@ export function makeCard(
     noteLabel.append(note);
     const footer = element("div", { className: "editor-footer" });
     footer.append(saveNote);
-    editor.append(
-      controls,
-      noteLabel,
-      ...(collectionPicker ? [collectionPicker.node] : []),
-      ...(reviewEditor ? [reviewEditor.node] : []),
-      footer,
-      noteStatus,
-      ...(reviewEditor ? [reviewEditor.learningNode] : []),
-    );
+    const sourceChoice = editor.querySelector(".source-choice");
+    const sections = [
+      {
+        key: "note",
+        label: "Note & colour",
+        content: [...(sourceChoice ? [sourceChoice] : []), controls, noteLabel],
+      },
+    ];
+    if (collectionPicker)
+      sections.push({
+        key: "topics",
+        label: "Topics",
+        content: [collectionPicker.node],
+      });
+    if (reviewEditor)
+      sections.push(
+        { key: "review", label: "Review", content: [reviewEditor.node] },
+        {
+          key: "english",
+          label: "Learn English",
+          content: [reviewEditor.learningNode],
+        },
+      );
+    const workspace = makeEditorTabs(sections, (key) => {
+      footer.hidden = key === "english";
+    });
+    editor.append(workspace.node, footer, noteStatus);
     if (organisationSaved)
       footer.append(
         element("button", {
@@ -380,7 +433,12 @@ export function makeCard(
   context.append(contextBody);
   let contextRevision;
   function renderContext() {
-    const revision = JSON.stringify([annotation.context ?? null, annotation.title, annotation.url, annotation.source]);
+    const revision = JSON.stringify([
+      annotation.context ?? null,
+      annotation.title,
+      annotation.url,
+      annotation.source,
+    ]);
     if (revision === contextRevision) return;
     contextRevision = revision;
     contextBody.replaceChildren();
@@ -389,7 +447,10 @@ export function makeCard(
         element("strong", { text: "Source" }),
         element("p", { text: annotation.title || annotation.url }),
         element("p", { className: "muted", text: annotation.url }),
-        element("button", { text: "Open original", on: { click: () => void jump(annotation) } }),
+        element("button", {
+          text: "Open original",
+          on: { click: () => void jump(annotation) },
+        }),
       );
     }
     const snapshot = annotation.context;
@@ -484,7 +545,16 @@ export function makeCard(
       next.note || drafts.has(draftKey)
         ? "Edit highlight · Note"
         : "Edit highlight";
-    dot.title = colorName(next.color);
+    dot.title = colourCaption(next.color, colourLabels());
+    if (select)
+      for (const option of select.options) {
+        if (COLORS.includes(option.value))
+          option.textContent = colourCaption(option.value, colourLabels());
+        else if (option.hasAttribute("data-saved"))
+          option.textContent = colourLabels()[colorValue(option.value)]
+            ? colourCaption(option.value, colourLabels())
+            : `Saved ${option.value}`;
+      }
     if (select && document.activeElement !== select)
       select.value =
         !customColourSelected &&

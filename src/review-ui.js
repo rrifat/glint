@@ -1,11 +1,8 @@
 import { makeLearningEditor } from "./learning-ui.js";
 import { learningMarkdown } from "./learning-data.js";
 import { readDraft, writeDraft } from "./editor-drafts.js";
-import { makeRecallControls } from "./recall-ui.js";
-import { expressionContext } from "./recall-expression.js";
 import {
   isRecallModel,
-  recallContext,
   recallSourceRevision,
 } from "./recall-proposals.js";
 import { browser } from "./browser.js";
@@ -111,6 +108,7 @@ export function makeReviewEditor(row, dirty, options) {
     learningNode: learning.node,
     question,
     answer,
+    commonChanged: () => current() !== baseline,
     changed: () => current() !== baseline || learning.changed(),
     value() {
       if (!row.review && !enabled.checked && !question.value && !answer.value)
@@ -142,7 +140,6 @@ export function makeReviewEditor(row, dirty, options) {
       });
     },
     saved(value) {
-      recall.clear();
       row = { ...row, review: value };
       baseline = original();
       if (current() !== baseline) return;
@@ -151,8 +148,6 @@ export function makeReviewEditor(row, dirty, options) {
       });
     },
     reset() {
-      learning.reset();
-      recall.clear();
       enabled.checked = !!row.review?.enabled;
       question.value = row.review?.question || "";
       answer.value = row.review?.answer || "";
@@ -163,36 +158,11 @@ export function makeReviewEditor(row, dirty, options) {
       });
     },
   };
-  const recall = makeRecallControls({
-    row: () => row,
-    fields: () => JSON.stringify([question.value, answer.value]),
-    accept: (draft) => editor.acceptDraft(draft),
-  });
-  node.append(recall.node);
-  editor.cancelGeneration = () => { recall.clear(); learning.cancel(); };
   editor.update = (next) => {
     learning.update(next);
     const reviewChanged =
       JSON.stringify(row.review) !== JSON.stringify(next.review);
-    const sourceChanged =
-      JSON.stringify([
-        row.anchor.exact,
-        row.url,
-        row.scope,
-        row.source,
-        recallContext(row.anchor.exact, row.context),
-        expressionContext(row.anchor.exact, row.context),
-      ]) !==
-      JSON.stringify([
-        next.anchor.exact,
-        next.url,
-        next.scope,
-        next.source,
-        recallContext(next.anchor.exact, next.context),
-        expressionContext(next.anchor.exact, next.context),
-      ]);
     const clean = current() === baseline;
-    if (reviewChanged || sourceChanged) recall.clear();
     row = next;
     if (
       reviewChanged &&
@@ -206,7 +176,7 @@ export function makeReviewEditor(row, dirty, options) {
     }
     baseline = original();
   };
-  editor.dispose = () => { recall.dispose(); learning.dispose(); };
+  editor.dispose = () => learning.dispose();
   return editor;
 }
 export function makeReview({ showError, jump }) {

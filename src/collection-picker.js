@@ -134,9 +134,10 @@ export function makeCollectionPicker(annotation, onDirty) {
     create,
     status,
   );
-  void load();
+  const ready = load();
   return {
     node,
+    ready,
     async save(note, review) {
       if (!loaded)
         throw new Error(

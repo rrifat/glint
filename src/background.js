@@ -48,7 +48,8 @@ async function librarySummaries() {
     for (const summary of existing) {
       if (
         Number.isSafeInteger(summary.activeCount) &&
-        Number.isSafeInteger(summary.archivedCount)
+        Number.isSafeInteger(summary.archivedCount) &&
+        summary.colourCounts && typeof summary.colourCounts === "object" && !Array.isArray(summary.colourCounts)
       )
         summaries.push(summary);
       else {

@@ -1,4 +1,5 @@
 import { browser } from "./browser.js";
+import { countColours } from "./colour-filter.js";
 export { COLORS } from "./colors.js";
 export const LIBRARY_KEY = "highlight-library-v1";
 export function summarize(conversation, rows) {
@@ -14,6 +15,7 @@ export function summarize(conversation, rows) {
         count: rows.length,
         activeCount: rows.filter((row) => !row.archived).length,
         archivedCount: rows.filter((row) => row.archived).length,
+        colourCounts: countColours(rows),
         updatedAt: latest.createdAt,
       }
     : null;

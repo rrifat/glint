@@ -1,5 +1,6 @@
 // Installed-extension tests in a disposable Firefox/Zen profile. Uses a local TLS fixture and openssl.
 import assert from "node:assert/strict";
+import { runEditorSmoke } from "./editor-smoke-checks.js";
 import { spawn, execFileSync } from "node:child_process";
 import {
   mkdtemp,
@@ -16,6 +17,8 @@ import { join, resolve } from "node:path";
 import net from "node:net";
 import { createServer } from "node:http";
 import { createServer as createTLS } from "node:https";
+if (process.argv.some(arg => arg.startsWith("--recall-assets=")))
+  throw new Error("Local AI controls are retired from the editor. Use standalone native evaluators; run --study-sheets --external for the supported learning workflow.");
 const work = await mkdtemp(join(tmpdir(), "glint-firefox-restoration-"));
 const children = [];
 const server = createServer((req, res) => {
@@ -721,9 +724,9 @@ try {
     const uuid = await zen.evaluate("new URL(location.href).host");
     await zen.command("WebDriver:Navigate", { url: `moz-extension://${uuid}/sidebar.html?tab=${target}&edit=${bank.id}` });
     await until(()=>zen.evaluate("!!document.querySelector('.learning-editor')"));
-    assert.equal(await zen.evaluate("document.querySelector('.learning-editor').open"), false);
+    assert.equal(await zen.evaluate("document.querySelector('.learning-editor').closest('[role=tabpanel]').hidden"), true);
     assert.equal(await zen.evaluate("document.querySelector('.review-editor').contains(document.querySelector('.learning-editor'))"), false);
-    await zen.evaluate("document.querySelector('.learning-editor').open=true");
+    await zen.evaluate("document.querySelector('[role=tab][data-section=english]').click()");
     const studyClick = text => zen.evaluate(`[...document.querySelectorAll('.learning-editor button')].find(button=>button.textContent===${JSON.stringify(text)}).click()`);
     await studyClick("Build study sheet");
     await until(()=>zen.evaluate("document.querySelectorAll('.learning-entry').length===3"));
@@ -745,26 +748,29 @@ try {
     if (process.argv.includes("--external")) {
       // Authored responses exercise the transport/editor, not AI teaching quality.
       await zen.evaluate("document.querySelector('.learning-exchange').open=true");
-      await studyClick("Prepare learning request");
+      await studyClick("Copy request");
       await until(()=>zen.evaluate("document.querySelector('[aria-label=\"Learning request to copy\"]').value.includes('SOURCE JSON:')"));
+      await until(()=>zen.evaluate("document.querySelector('.exchange-step:not([hidden])').dataset.step==='2'||!document.querySelector('.exchange-request').nextElementSibling.hidden"));
+      if (await zen.evaluate("document.querySelector('.exchange-step:not([hidden])').dataset.step==='1'"))
+        await studyClick("I've copied the request");
       const request = await zen.evaluate("JSON.parse(document.querySelector('[aria-label=\"Learning request to copy\"]').value.split('SOURCE JSON:\\n')[1])");
       const response = JSON.stringify({version:1,requestId:request.requestId,sourceRevision:request.sourceRevision,sheetRevision:request.sheetRevision,
         entries:request.existingEntries.map((entry,index)=>({entryId:entry.entryId,expression:entry.expression,occurrence:0,
           englishMeaning:["What tasks are still unfinished","Make a feature function correctly","A small model that uses few computing resources"][index],
           banglaMeaning:"",example:["What remains to be done before we leave?","I need to get a feature working before Friday.","We used a lightweight model for the app."][index],notes:""}))});
-      await zen.evaluate(`(()=>{const input=document.querySelector('[aria-label="AI assistant JSON response"]');input.value=${JSON.stringify(response)};input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+      await zen.evaluate(`(()=>{const input=document.querySelector('[aria-label="Assistant reply"]');input.value=${JSON.stringify(response)};input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
       const draftKey = `glint-editor-draft:${JSON.stringify([bank.conversation,bank.id])}`;
       await until(()=>zen.evaluate(`(async()=> (await browser.storage.local.get(${JSON.stringify(draftKey)}))[${JSON.stringify(draftKey)}]?.learningExchange?.response===${JSON.stringify(response)})()`));
       const sidebarURL = await zen.evaluate("location.href");
       await zen.command("WebDriver:Navigate", {url:sidebarURL});
       await until(()=>zen.evaluate("!!document.querySelector('.learning-exchange')"));
-      await zen.evaluate("(()=>{document.querySelector('.learning-editor').open=true;document.querySelector('.learning-exchange').open=true})()");
-      await until(()=>zen.evaluate(`document.querySelector('[aria-label="AI assistant JSON response"]').value===${JSON.stringify(response)}`));
-      await studyClick("Preview assistant suggestions");
+      await zen.evaluate("(()=>{document.querySelector('[role=tab][data-section=english]').click();document.querySelector('.learning-exchange').open=true})()");
+      await until(()=>zen.evaluate(`document.querySelector('[aria-label="Assistant reply"]').value===${JSON.stringify(response)}`));
+      await studyClick("Review suggestions");
       await until(()=>zen.evaluate("document.querySelectorAll('.learning-proposal').length===3"));
       assert.equal(await zen.evaluate("document.querySelectorAll('.learning-proposal input:checked').length"),0);
       await zen.evaluate("document.querySelectorAll('.learning-proposal input').forEach(input=>{input.checked=true;input.dispatchEvent(new Event('change'))})");
-      await studyClick("Apply approved changes");
+      await studyClick("Add approved suggestions to sheet");
       await until(()=>zen.evaluate("document.querySelector('[aria-label=\"English meaning 2\"]').value==='Make a feature function correctly'"));
       await studyClick("Save study sheet");
       await until(async()=> (await savedBank()).learningSheet.entries[1].englishMeaning==='Make a feature function correctly');
@@ -789,6 +795,23 @@ try {
     await zen.command("WebDriver:Navigate", { url: `moz-extension://${uuid}/transfer.html` });
     assert.equal((await zen.send({type:'export'})).backup.version,6);
     console.log("PASS: installed Firefox combined sheet, three cards, source/notes/IDs preserved on rebuild, independent review and format 6 export.");
+  }
+  if (process.argv.includes("--editor")) {
+    const target = await zen.evaluate(`(async()=> (await browser.tabs.create({url:${JSON.stringify(sourceURL)}})).id)()`);
+    const uuid = await zen.evaluate("new URL(location.href).host");
+    await zen.command("WebDriver:Navigate", {url:`moz-extension://${uuid}/sidebar.html?tab=${target}`});
+    await until(()=>zen.evaluate("!!document.querySelector('.highlight-filters')"));
+    await runEditorSmoke({
+      evaluate: zen.evaluate,
+      copyRequest: async (card) => {
+        const target = await zen.command("WebDriver:ExecuteScript", {
+          script: `return [...${card}.querySelectorAll('button')].find(button=>button.textContent==='Copy request');`,
+          args: [], sandbox: null,
+        });
+        await zen.command("WebDriver:ElementClick", { id: target.value["element-6066-11e4-a52e-4f735466cecf"] });
+      },
+      row: { id:"editor-base", conversation:`web:${sourceURL}`, provider:"web", scope:"page", messageId:null, url:sourceURL, title:"Restoration fixture", note:"", color:"yellow", createdAt:Date.now(), anchor:{exact:"Hello world. A saved passage.",prefix:"",suffix:"",start:0,end:28} },
+    });
   }
   console.log("Isolated profile:", work);
 } catch (error) {

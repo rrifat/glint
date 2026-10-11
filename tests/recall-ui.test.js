@@ -14,7 +14,7 @@ const code = (
   await build({
     stdin: {
       contents:
-        'import {makeReviewEditor} from "./src/review-ui.js"; globalThis.makeReviewEditor=makeReviewEditor;',
+        'import {makeReviewEditor} from "./src/review-ui.js"; import {makeRecallControls} from "./src/recall-ui.js"; Object.assign(globalThis,{makeReviewEditor,makeRecallControls});',
       resolveDir: process.cwd(),
     },
     bundle: true,
@@ -200,6 +200,15 @@ async function fixture({
   };
   w.eval(code);
   const editor = w.makeReviewEditor(row, () => {});
+  let displayedRow = row;
+  // Retained prototype contracts are tested directly; these controls no longer
+  // appear in the production highlight editor after failing usefulness gates.
+  const prototype = w.makeRecallControls({
+    row: () => row || displayedRow,
+    fields: () => JSON.stringify([editor.question.value, editor.answer.value]),
+    accept: (draft) => editor.acceptDraft(draft),
+  });
+  editor.node.append(prototype.node);
   w.document.body.append(editor.node);
   const section = editor.node.querySelector(".local-recall");
   section.open = true;
@@ -226,10 +235,12 @@ async function fixture({
     },
     setRow: (value) => {
       row = value;
+      if (value) displayedRow = value;
       data[key] = value ? [value] : [];
     },
     row: () => row,
     close: () => {
+      prototype.dispose();
       editor.dispose();
       w.close();
     },

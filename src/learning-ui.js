@@ -1,4 +1,3 @@
-import { readConversation } from "./storage.js";
 import { browser } from "./browser.js";
 import { element } from "./sidebar-ui.js";
 import { readDraft, writeDraft } from "./editor-drafts.js";
@@ -13,24 +12,11 @@ import {
   mergeLearningProposals,
   learningMarkdown,
 } from "./learning-data.js";
-import { makeRecallModelPicker } from "./recall-model-ui.js";
-import { makeLanguageDiscovery } from "./language-discovery-ui.js";
 import { makeLearningExchange } from "./learning-exchange-ui.js";
-import { addDiscoveredEntries, discoveryState } from "./language-discovery.js";
-import { nativeRecall } from "./recall-native.js";
-import {
-  prepareExpression,
-  expressionProposal,
-  expressionModel,
-} from "./recall-expression.js";
-import {
-  RECALL_ENABLED_KEY,
-  RECALL_MODEL_KEY,
-  RECALL_MODELS,
-} from "./recall-proposals.js";
+import { discoveryState } from "./language-discovery.js";
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const serial = (value) => JSON.stringify(value ?? null);
-export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
+export function makeLearningEditor(initial, dirty) {
   let row = initial,
     sheet = clone(row.learningSheet ?? null),
     baseline = serial(sheet),
@@ -39,13 +25,13 @@ export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
     proposalRevision,
     proposalBaseline,
     proposalGuard,
-    controller,
-    observer,
+    proposalOrigin,
+    exchange,
     disposed = false,
     draftVersion = 0;
   const selected = new Set();
-  const node = element("details", { className: "learning-editor" });
-  const summary = element("summary", { className: "learning-summary" });
+  const node = element("section", { className: "learning-editor" });
+  const summary = element("h3", { className: "learning-summary" });
   const summaryState = element("span", {
     className: "muted learning-summary-state",
   });
@@ -56,6 +42,8 @@ export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
   });
   const list = element("div", { className: "learning-entries" }),
     proposals = element("div", { className: "learning-proposals" });
+  const proposalSlot = element("div");
+  proposalSlot.append(proposals);
   const build = element("button", {
     text: "Build study sheet",
     className: "primary",
@@ -71,25 +59,25 @@ export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
   const discard = element("button", { text: "Discard study sheet changes" });
   const copy = element("button", { text: "Copy study sheet" });
   const download = element("button", { text: "Download study sheet" });
-  const source = element("details", { className: "learning-source" });
-  source.append(element("summary", { text: "Saved source and context" }));
-  const sourceBody = element("div");
-  source.append(sourceBody);
-  function renderSource() {
-    sourceBody.replaceChildren(element("p", { text: row.anchor.exact }));
-    for (const field of ["heading", "before", "after"])
-      if (row.context?.[field])
-        sourceBody.append(
-          element("strong", { text: field }),
-          element("p", { text: row.context[field] }),
-        );
-    sourceBody.append(
-      element("button", {
-        text: "Open original",
-        on: { click: () => jump(row) },
-      }),
-    );
-  }
+  // const source = element("details", { className: "learning-source" });
+  // source.append(element("summary", { text: "Saved source and context" }));
+  // const sourceBody = element("div");
+  // source.append(sourceBody);
+  // function renderSource() {
+  //   sourceBody.replaceChildren(element("p", { text: row.anchor.exact }));
+  //   for (const field of ["heading", "before", "after"])
+  //     if (row.context?.[field])
+  //       sourceBody.append(
+  //         element("strong", { text: field }),
+  //         element("p", { text: row.context[field] }),
+  //       );
+  //   sourceBody.append(
+  //     element("button", {
+  //       text: "Open original",
+  //       on: { click: () => jump(row) },
+  //     }),
+  //   );
+  // }
   const changed = () => serial(sheet) !== baseline;
   const updateSummary = () => {
     const count = sheet?.entries.length || 0;
@@ -107,34 +95,20 @@ export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
     });
   };
   const touch = () => {
-    stop();
     sheet.updatedAt = Date.now();
     persist();
   };
   const report = (error) => {
     status.textContent = error.message;
   };
-  const stop = () => {
-    discovery.cancel();
-    controller?.abort();
-    controller = null;
-    observer?.disconnect();
-    observer = null;
-    browser.storage?.onChanged?.removeListener?.(onStorage);
-  };
-  const onStorage = (changes, area) => {
-    if (
-      area === "local" &&
-      (changes[RECALL_MODEL_KEY] || changes[RECALL_ENABLED_KEY])
-    )
-      stop();
-  };
   const clearProposals = () => {
-    stop();
     pending = [];
     proposalRevision = proposalBaseline = undefined;
     proposalGuard = undefined;
     proposals.replaceChildren();
+    proposalSlot.append(proposals);
+    if (proposalOrigin === "assistant") exchange?.clearReview();
+    proposalOrigin = undefined;
   };
   function updateCue(entry) {
     entry.card.answer = entry.expression;
@@ -149,11 +123,18 @@ export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
       ? "Rebuild study sheet"
       : "Build study sheet";
     save.disabled = !sheet || !changed();
+    enable.hidden = !sheet?.entries.length;
+    footer.hidden = !sheet;
+    extras.hidden = !sheet?.entries.length;
     enable.disabled = !sheet?.entries.length;
     copy.disabled = download.disabled = !sheet?.entries.length;
     for (const [index, entry] of (sheet?.entries || []).entries()) {
       const item = element("details", { className: "learning-entry" });
       item.open = index === 0;
+      item.addEventListener("toggle", () => {
+        if (item.open) for (const sibling of list.children)
+          if (sibling !== item) sibling.open = false;
+      });
       const entrySummary = element("summary", {
         text: `${entry.expression || "New expression"} · ${entry.card.enabled ? "Review on" : "Review off"}`,
       });
@@ -229,7 +210,8 @@ export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
         labelNode.append(input, provenance);
         item.append(labelNode);
       }
-      const card = element("div", { className: "learning-card-settings" });
+      const card = element("details", { className: "learning-card-settings" });
+      card.append(element("summary", { text: "Review this expression" }));
       const language = element("select", {
         attrs: { "aria-label": `Recall cue language ${index + 1}` },
       });
@@ -293,7 +275,6 @@ export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
         save.disabled = false;
       });
       card.append(
-        element("h4", { text: "Recall card" }),
         language,
         cue,
         element("strong", { text: "Answer · full English expression" }),
@@ -358,21 +339,38 @@ export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
     proposals.replaceChildren();
     if (!pending.length && !proposalRevision) return;
     proposalBaseline ??= serial(sheet);
-    proposals.append(
-      element("h4", { text: "Proposed changes · approve before applying" }),
+    const external = proposalOrigin === "assistant";
+    if (!external) proposals.append(
+      element("h4", { text: "Check changes from the saved source" }),
       element("p", {
         className: "muted",
-        text: "Saved entries and manual edits stay intact. Select the fields you want to add or change. For a new entry, also select its English expression.",
+        text: "Tick the fields you want to keep. For a new entry, tick its English expression too. Your sheet stays unchanged until you apply them.",
       }),
     );
+    const proposalStatus = element("p", { attrs: { role: "alert", tabindex: "-1" } });
+    const proposalError = (message) => {
+      proposalStatus.textContent = message;
+      proposalStatus.focus();
+    };
+    const apply = element("button", {
+      text: external ? "Add approved suggestions to sheet" : "Apply approved changes",
+      className: "primary",
+    });
+    const updateApply = () => {
+      apply.disabled = external && !pending.some((p) => p.approval?.size);
+    };
     for (const proposal of pending) {
       const old = sheet?.entries.find((e) => e.id === proposal.existingId),
         item = element("article", { className: "learning-proposal" });
       item.append(element("strong", { text: proposal.entry.expression }));
+      item.append(element("p", { className: "muted learning-proposal-kind",
+        text: `${old ? "Update an existing expression" : "New expression"} · ${external ? "AI suggestion — check accuracy" : "From saved source"}` }));
       if (!old) {
         const { start, end } = proposal.entry.source;
-        item.append(element("p", { className: "muted",
-          text: `Source: ${row.anchor.exact.slice(Math.max(0, start - 60), end + 60)} · characters ${start}–${end}` }));
+        const sourceCheck = element("details", { className: "learning-proposal-source" });
+        sourceCheck.append(element("summary", { text: "See in saved passage" }),
+          element("p", { text: row.anchor.exact.slice(Math.max(0, start - 60), end + 60) }));
+        item.append(sourceCheck);
       }
       proposal.approval ||= new Set();
       const fieldLabel = { expression: "English expression", englishMeaning: "English meaning",
@@ -386,84 +384,86 @@ export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
           },
         });
         input.checked = proposal.approval.has(f);
-        input.addEventListener("change", () =>
+        input.addEventListener("change", () => {
           input.checked
             ? proposal.approval.add(f)
-            : proposal.approval.delete(f),
-        );
-        const label = element("label");
+            : proposal.approval.delete(f);
+          updateApply();
+        });
+        const label = element("label", { className: "learning-proposal-field" });
+        const value = element("span");
+        value.append(element("strong", { text: !old && f === "expression" ? "Add this expression" : fieldLabel[f] }));
+        if (old || f !== "expression") value.append(element("span", { className: "learning-proposal-value", text: proposal.entry[f] }));
+        if (old?.[f]) value.append(element("small", { className: "muted", text: `Currently: ${old[f]}` }));
         label.append(
           input,
-          element("span", {
-            text: `${fieldLabel[f]}: ${old?.[f] || "Not filled"} → ${proposal.entry[f]}${proposal.entry.provenance[f].kind === "model" ? ` · AI: ${proposal.entry.provenance[f].model}` : " · saved source"}`,
-          }),
+          value,
         );
         item.append(label);
       }
       proposals.append(item);
     }
+    apply.addEventListener("click", async () => {
+      if (proposalGuard) {
+        const captured = pending;
+        try { await proposalGuard(); } catch (e) { proposalError(e.message); return; }
+        if (disposed || pending !== captured) return;
+      }
+      if (serial(sheet) !== proposalBaseline) {
+        proposalError("Your sheet changed after these proposals were shown. Your edits are preserved; rebuild or review a new reply.");
+        return;
+      }
+      if (pending.some((p) => !p.existingId && p.approval.size && !p.approval.has("expression"))) {
+        proposalError("Select the English expression for each new entry before applying its fields. Nothing was applied.");
+        return;
+      }
+      const additions = pending.filter(
+        (p) => !p.existingId && p.approval.has("expression"),
+      );
+      if ((sheet?.entries.length || 0) + additions.length > 32) {
+        proposalError("A sheet supports 32 entries. Split this source; nothing was dropped.");
+        return;
+      }
+      const next = clone(sheet || { version: 1, sourceRevision: proposalRevision,
+        updatedAt: Date.now(), entries: [] });
+      for (const p of pending) {
+        if (!p.approval.size) continue;
+        let entry = next.entries.find((e) => e.id === p.existingId);
+        if (!entry) {
+          if (!p.approval.has("expression")) continue;
+          entry = emptyEntry(p.entry.expression, p.entry.source);
+          next.entries.push(entry);
+        }
+        for (const f of p.approval) {
+          entry[f] = p.entry[f];
+          entry.provenance[f] = clone(p.entry.provenance[f]);
+        }
+        // Preserve existing edited cues and schedules. New cards use accepted meanings.
+        if (!entry.card.question) {
+          entry.card.cueLanguage = entry.banglaMeaning
+            ? "bangla"
+            : "english";
+          updateCue(entry);
+        }
+        entry.card.answer = entry.expression;
+        entry.card.updatedAt = Date.now();
+      }
+      if (proposalRevision) next.sourceRevision = proposalRevision;
+      try { sheet = validateLearningSheet(next); } catch (e) { proposalError(e.message); return; }
+      clearProposals();
+      touch();
+      render();
+      status.textContent =
+        "Approved fields added to your draft. Save study sheet to keep them.";
+      if (external) {
+        exchange.applied();
+        if (!node.closest("[hidden]")) save.focus();
+      }
+    });
+    updateApply();
     proposals.append(
-      element("button", {
-        text: "Apply approved changes",
-        className: "primary",
-        on: {
-          click: async () => {
-            if (proposalGuard) {
-              const captured = pending;
-              try { await proposalGuard(); } catch (e) { report(e); return; }
-              if (disposed || pending !== captured) return;
-            }
-            if (serial(sheet) !== proposalBaseline) {
-              status.textContent =
-                "Your sheet changed after these proposals were shown. Your edits are preserved; rebuild or generate new proposals.";
-              return;
-            }
-            if (pending.some((p) => !p.existingId && p.approval.size && !p.approval.has("expression"))) {
-              status.textContent = "Select the English expression for each new entry before applying its fields. Nothing was applied.";
-              return;
-            }
-            const additions = pending.filter(
-              (p) => !p.existingId && p.approval.has("expression"),
-            );
-            if ((sheet?.entries.length || 0) + additions.length > 32) {
-              status.textContent =
-                "A sheet supports 32 entries. Split this source; nothing was dropped.";
-              return;
-            }
-            const next = clone(sheet || { version: 1, sourceRevision: proposalRevision,
-              updatedAt: Date.now(), entries: [] });
-            for (const p of pending) {
-              if (!p.approval.size) continue;
-              let entry = next.entries.find((e) => e.id === p.existingId);
-              if (!entry) {
-                if (!p.approval.has("expression")) continue;
-                entry = emptyEntry(p.entry.expression, p.entry.source);
-                next.entries.push(entry);
-              }
-              for (const f of p.approval) {
-                entry[f] = p.entry[f];
-                entry.provenance[f] = clone(p.entry.provenance[f]);
-              }
-              // Preserve existing edited cues and schedules. New cards use accepted meanings.
-              if (!entry.card.question) {
-                entry.card.cueLanguage = entry.banglaMeaning
-                  ? "bangla"
-                  : "english";
-                updateCue(entry);
-              }
-              entry.card.answer = entry.expression;
-              entry.card.updatedAt = Date.now();
-            }
-            if (proposalRevision) next.sourceRevision = proposalRevision;
-            try { sheet = validateLearningSheet(next); } catch (e) { report(e); return; }
-            clearProposals();
-            touch();
-            render();
-            status.textContent =
-              "Approved fields added to your draft. Save study sheet to keep them.";
-          },
-        },
-      }),
+      proposalStatus,
+      apply,
       element("button", {
         text: "Discard proposals",
         on: { click: clearProposals },
@@ -579,7 +579,6 @@ export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
     }
   });
   function reset() {
-    discovery.clear();
     clearProposals();
     ++draftVersion;
     sheet = clone(row.learningSheet ?? null);
@@ -609,289 +608,46 @@ export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
-  const ai = element("details", { className: "learning-ai" });
-  ai.append(
-    element("summary", { text: "Experimental AI suggestions" }),
-    element("p", {
-      className: "muted",
-      text: "Local models have not passed our learning-quality checks, including larger-model trials. Use them for experiments; check each suggestion. Use your AI assistant above to try another model for the whole sheet.",
-    }),
-  );
-  let models;
-  const modelArea = element("div");
-  const ensureModels = () => {
-    if (!models) {
-      models = makeRecallModelPicker({ onChange: stop });
-      modelArea.append(models.manage, models.node);
-    }
-    return models;
-  };
-  const variation = element("select", {
-    attrs: { "aria-label": "Study sheet response variation" },
-  });
-  for (const [value, label] of [
-    ["0", "Focused"],
-    ["0.4", "Balanced"],
-    ["0.7", "More varied"],
-  ])
-    variation.append(element("option", { text: label, attrs: { value } }));
-  variation.value = "0.4";
-  const instructions = element("textarea", {
-    attrs: {
-      "aria-label": "Study sheet AI style instructions",
-      maxlength: "400",
-      rows: "2",
-      placeholder: "Optional: British / Australian everyday usage, for example",
-    },
-  });
-  variation.addEventListener("change", stop);
-  instructions.addEventListener("input", stop);
-  const activate = element("button", { text: "Enable local AI" });
-  activate.addEventListener("click", async () => {
-    activate.disabled = true;
-    try {
-      if ((await browser.runtime.getPlatformInfo?.())?.os !== "mac")
-        throw new Error(
-          "Local AI requires Glint for Mac. Source-based study sheets remain available.",
-        );
-      if (
-        !browser.runtime
-          .getManifest()
-          .permissions?.includes("nativeMessaging") &&
-        !(await browser.permissions.request({
-          permissions: ["nativeMessaging"],
-        }))
-      )
-        throw new Error("Native messaging permission was not granted.");
-      await requireBackgroundFeature("expressionRecall");
-      const result = await nativeRecall(
-        browser,
-        { type: "status" },
-        { timeout: 5000 },
-      );
-      if (result.expressionRecall !== 1)
-        throw new Error(
-          "Update Glint for Mac and repair a model before using expression suggestions.",
-        );
-      await browser.storage.local.set({ [RECALL_ENABLED_KEY]: true });
-      status.textContent =
-        "Local AI enabled. Inference runs only when you request suggestions.";
-    } catch (e) {
-      report(e);
-    } finally {
-      activate.disabled = false;
-    }
-  });
-  const generate = element("button", {
-      text: "Suggest meanings and examples for all entries",
-    }),
-    cancel = element("button", { text: "Cancel AI suggestions" });
-  cancel.hidden = true;
-  cancel.addEventListener("click", () => {
-    stop();
-    status.textContent =
-      "Cancelled. Completed proposals remain available; saved entries are unchanged.";
-  });
-  ai.append(
-    activate,
-    modelArea,
-    element("label", { text: "Response variation" }),
-    variation,
-    element("label", { text: "Style instructions" }),
-    instructions,
-    generate,
-    cancel,
-  );
-  ai.addEventListener("toggle", () => {
-    if (ai.open) void ensureModels().load();
-  });
-  generate.addEventListener("click", async () => {
-    if (!sheet?.entries.length) {
-      status.textContent = "Build a study sheet or add an expression first.";
-      return;
-    }
-    clearProposals();
-    controller = new AbortController();
-    const signal = controller.signal,
-      captured = serial(sheet),
-      revision = sheet.sourceRevision;
-    generate.disabled = true;
-    cancel.hidden = false;
-    observer = new MutationObserver(() => {
-      if (!node.isConnected) stop();
-    });
-    observer.observe(document.documentElement, {
-      childList: true,
-      subtree: true,
-    });
-    browser.storage?.onChanged?.addListener?.(onStorage);
-    try {
-      if (
-        !(await browser.storage.local.get(RECALL_ENABLED_KEY))[
-          RECALL_ENABLED_KEY
-        ]
-      )
-        throw new Error(
-          "Set up a model in Glint for Mac, then enable local AI here first.",
-        );
-      await requireBackgroundFeature("expressionRecall");
-      const modelId = await ensureModels().id();
-      const freshSourceRevision = async () => {
-        const fresh = (await readConversation(row.conversation)).find(
-          (r) => r.id === row.id,
-        );
-        if (!fresh || serial(fresh.learningSheet) !== expected)
-          throw new Error(
-            "The saved study sheet changed. Completed proposals are preserved; rebuild before saving.",
-          );
-        return sourceRevision(fresh);
-      };
-      let failed = 0;
-      for (const entry of clone(sheet.entries)) {
-        if (signal.aborted || disposed) break;
-        if (
-          serial(sheet) !== captured ||
-          (await freshSourceRevision()) !== revision
-        )
-          throw new Error(
-            "Your sheet or source changed. Completed proposals are preserved; generate again for current entries.",
-          );
-        status.textContent = `Drafting ${entry.expression} on this Mac…`;
-        try {
-          const options = {
-            exercise: "usage",
-            detail: "example",
-            input: "mixed",
-            temperature: Number(variation.value),
-            instructions: instructions.value,
-          };
-          const prepared = prepareExpression(
-            entry.expression,
-            {
-              before: row.context?.before || "",
-              after:
-                entry.banglaMeaning ||
-                entry.englishMeaning ||
-                row.context?.after ||
-                "",
-            },
-            options,
-          );
-          prepared.targetExpression = entry.expression;
-          const result = await nativeRecall(
-            browser,
-            {
-              type: "generate",
-              taskVersion: 2,
-              quote: prepared.quote,
-              targetExpression: prepared.targetExpression,
-              context: prepared.context,
-              options: prepared.options,
-              ...(modelId ? { modelId } : {}),
-            },
-            { signal },
-          );
-          const actual = RECALL_MODELS[result.modelId];
-          if (
-            !actual ||
-            (modelId && modelId !== result.modelId) ||
-            result.reviewModel !== expressionModel(actual.reviewModel)
-          )
-            throw new Error("The helper did not confirm the chosen model.");
-          const draft = expressionProposal(prepared, result.draft);
-          if (!draft) {
-            failed++;
-            continue;
-          }
-          if (
-            serial(sheet) !== captured ||
-            (await freshSourceRevision()) !== revision ||
-            signal.aborted ||
-            disposed
-          )
-            break;
-          const suggestion = clone(entry);
-          suggestion.englishMeaning = draft.meaning;
-          suggestion.example = draft.example;
-          for (const f of ["englishMeaning", "example"])
-            suggestion.provenance[f] = {
-              kind: "model",
-              at: Date.now(),
-              sourceRevision: revision,
-              model: result.reviewModel,
-            };
-          pending.push({ existingId: entry.id, entry: suggestion });
-          showProposals();
-        } catch (e) {
-          if (signal.aborted) break;
-          failed++;
-          status.textContent = `${entry.expression}: ${e.message}`;
-        }
-      }
-      if (!disposed)
-        status.textContent = `${pending.length} completed proposals · ${failed} unavailable. ${signal.aborted ? "Cancelled; completed proposals kept." : "Check accuracy before approving fields."}`;
-    } catch (e) {
-      if (!disposed) report(e);
-    } finally {
-      if (controller?.signal === signal) stop();
-      generate.disabled = false;
-      cancel.hidden = true;
-    }
-  });
-  const discovery = makeLanguageDiscovery({
-    row: () => row,
-    sheet: () => sheet,
-    modelId: () => ensureModels().id(),
-    openSettings: () => { ai.open = true; },
-    add: async (candidates, model, revision) => {
-      const captured = serial(sheet);
-      const next = await addDiscoveredEntries(row, sheet, candidates, model);
-      if (disposed || serial(sheet) !== captured || await sourceRevision(row) !== revision || serial(sheet) !== captured)
-        throw new Error("Your source or sheet changed. Your edits are preserved; find useful language again.");
-      sheet = next.sheet;
-      clearProposals(); touch(); render();
-      return next.added;
-    },
-  });
-  const exchange = makeLearningExchange({
+  exchange = makeLearningExchange({
     row: () => row, sheet: () => sheet,
     expectedSheet: () => expected,
     stage: (suggestions, revision, guard) => {
       clearProposals();
-      pending = suggestions;
-      proposalRevision = suggestions.length ? revision : undefined;
+      pending = suggestions.filter((proposal) => {
+        const existing = sheet?.entries.find((entry) => entry.id === proposal.existingId);
+        return !existing || learningFields.some((field) => proposal.entry[field] && proposal.entry[field] !== existing[field]);
+      });
+      proposalRevision = pending.length ? revision : undefined;
       proposalGuard = guard;
+      proposalOrigin = "assistant";
       showProposals();
+      return { node: proposals, count: pending.length };
     },
+    clearStage: () => { if (proposalOrigin === "assistant") clearProposals(); },
   });
+  const toolbar = element("div", { className: "learning-toolbar" });
+  toolbar.append(build, add);
+  const footer = element("div", { className: "learning-footer" });
+  footer.append(save, discard);
+  const extras = element("details", { className: "learning-exports" });
+  extras.append(element("summary", { text: "Copy or download sheet" }), copy, download);
   node.append(
     summary,
     element("p", {
       className: "muted",
-      text: "Collect useful vocabulary, phrases and conversational chunks in one sheet. Find useful language in ordinary passages, build from expression = meaning pairs, or add entries yourself. Missing meanings and examples stay unfilled. Save the sheet separately and choose what to review.",
+      text: "Keep useful words and phrases together. Build from saved expression = meaning pairs, or add your own. Meanings and examples remain editable; review is optional.",
     }),
-    build,
-    add,
-    status,
-    source,
+    toolbar,
     exchange.node,
-    discovery.node,
+    status,
+    proposalSlot,
     list,
-    proposals,
     enable,
-    save,
-    discard,
-    copy,
-    download,
-    ai,
+    footer,
+    // source,
+    extras,
   );
-  node.addEventListener("toggle", () => {
-    if (!node.open) {
-      stop();
-      ai.open = false;
-    }
-  });
-  renderSource();
+  // renderSource();
   render();
   const initialVersion = draftVersion;
   void readDraft(row)
@@ -917,41 +673,19 @@ export function makeLearningEditor(initial, dirty, { jump = () => {} } = {}) {
     node,
     changed,
     reset,
-    cancel: stop,
     dispose() {
       disposed = true;
-      stop();
-      models?.dispose();
-      discovery.dispose();
       exchange.dispose();
     },
     update(next) {
       const clean = !changed(),
         sheetChanged = discoveryState(row.learningSheet) !== discoveryState(next.learningSheet);
-      if (
-        sheetChanged ||
-        serial([
-          row.anchor.exact,
-          row.context,
-          row.note,
-          row.url,
-          row.source,
-        ]) !==
-          serial([
-            next.anchor.exact,
-            next.context,
-            next.note,
-            next.url,
-            next.source,
-          ])
-      )
-        stop();
       // Preserve the wire revision check while ignoring transport-only key order.
       // Never rebase a restored draft against genuinely different saved data.
       if (!sheetChanged && discoveryState(JSON.parse(expected)) === discoveryState(next.learningSheet))
         expected = serial(next.learningSheet);
       row = next;
-      renderSource();
+      // renderSource();
       if (clean && sheetChanged && !node.contains(document.activeElement)) {
         sheet = clone(next.learningSheet ?? null);
         baseline = expected = serial(sheet);
