@@ -18,6 +18,7 @@ function harness(options = {}) {
   };
   const calls = { save: [], remove: [], organise: [], error: [] };
   let colors = options.colors ?? [];
+  let pins = options.pins ?? null;
   const toolbox = createSelectionToolbox({
     onSave: (color) => calls.save.push(color),
     onRemove: () => calls.remove.push(true),
@@ -27,6 +28,12 @@ function harness(options = {}) {
     loadColors: async () => [...colors],
     removeColor: async (color) => {
       colors = colors.filter((value) => value !== color);
+    },
+    peekColors: async () => options.peek ?? null,
+    loadPins: async () => (pins === null ? null : [...pins]),
+    savePins: async (next) => {
+      if (options.failPins) throw new Error("pin write failed");
+      pins = [...next];
     },
     document: w.document,
     window: w,
@@ -38,6 +45,7 @@ function harness(options = {}) {
     calls,
     setColors: (next) => (colors = next),
     getColors: () => colors,
+    getPins: () => pins,
     close: () => dom.window.close(),
   };
 }
@@ -118,20 +126,175 @@ test("custom hex input validates before saving and normalises case", () => {
   }
 });
 
-test("saved colours load on show and deleting calls the injected remover", async () => {
+test("saved colours load on show and deleting happens through Edit mode", async () => {
   const h = harness({ colors: ["#123456"] });
   try {
     h.toolbox.show({ rect: { left: 0, bottom: 0 }, editing: [] });
     await settle();
-    const section = h.ui.querySelector(".saved-section");
-    assert.equal(section.hidden, false);
+    const edit = h.ui.querySelector(".edit-colours");
+    assert.equal(edit.hidden, false);
+    assert.ok(h.ui.querySelector('.saved-swatch[data-color="#123456"]'));
+    edit.click();
+    assert.equal(edit.textContent, "Done");
+    assert.ok(h.ui.querySelector(".palette-details").hasAttribute("data-editing"));
+    assert.equal(h.ui.querySelector(".edit-hint").hidden, false);
+    assert.equal(h.ui.querySelector(".add-colour").hidden, true);
     const button = h.ui.querySelector('[aria-label="Delete saved colour #123456"]');
     assert.ok(button);
     button.click();
     await settle();
     assert.deepEqual(h.getColors(), []);
-    assert.equal(h.ui.querySelector(".saved-section").hidden, true);
+    assert.equal(h.ui.querySelector(".saved-swatch"), null);
+    assert.equal(edit.hidden, true);
+    assert.equal(h.ui.querySelector(".palette-details").hasAttribute("data-editing"), false);
+    assert.equal(h.ui.querySelector(".add-colour").hidden, false);
     assert.match(h.ui.querySelector(".status").textContent, /deleted/);
+  } finally {
+    h.close();
+  }
+});
+
+const barColours = (h) =>
+  [...h.ui.querySelectorAll(".toolbar .swatch")].map((b) => b.dataset.color);
+const extraColours = (h) =>
+  [...h.ui.querySelectorAll(".extra-swatches .swatch")].map(
+    (b) => b.dataset.color,
+  );
+
+test("toolbar leads with yellow, then pinned, then saved, then preset colours", async () => {
+  const h = harness({ colors: ["#111111", "#222222"] });
+  try {
+    assert.deepEqual(barColours(h), ["yellow", "blue", "green", "pink"]);
+    h.toolbox.show({ rect: { left: 0, bottom: 0 }, editing: [] });
+    await settle();
+    assert.deepEqual(barColours(h), ["yellow", "#111111", "#222222", "blue"]);
+    assert.deepEqual(extraColours(h), [
+      "orange",
+      "pink",
+      "purple",
+      "teal",
+      "green",
+      "peach",
+    ]);
+    h.setColors(["#111111", "#222222", "#333333", "#444444"]);
+    await h.toolbox.refreshSavedColors();
+    assert.deepEqual(barColours(h), ["yellow", "#111111", "#222222", "#333333"]);
+    // Presets stay reachable in the panel when custom colours fill the toolbar.
+    assert.equal(extraColours(h).length, 7);
+    assert.ok(!extraColours(h).includes("yellow"));
+  } finally {
+    h.close();
+  }
+});
+
+test("Edit mode marks the toolbar colours and pins up to three", async () => {
+  const h = harness({
+    colors: ["#111111", "#222222", "#333333", "#444444"],
+  });
+  try {
+    h.toolbox.show({ rect: { left: 0, bottom: 0 }, editing: [] });
+    await settle();
+    h.ui.querySelector(".edit-colours").click();
+    const saved = (color) =>
+      h.ui.querySelector(`.saved-swatch[data-color="${color}"]`);
+    const pinned = () =>
+      [...h.ui.querySelectorAll('.saved-swatch[aria-pressed="true"]')].map(
+        (b) => b.dataset.color,
+      );
+    // Before any choice, the first three saved colours are the toolbar's.
+    assert.deepEqual(pinned(), ["#111111", "#222222", "#333333"]);
+    assert.equal(saved("#444444").getAttribute("aria-label"), "Pin #444444 to toolbar");
+    saved("#444444").click();
+    await settle();
+    assert.match(h.ui.querySelector(".status").textContent, /Unpin one first/);
+    assert.equal(h.getPins(), null);
+    assert.deepEqual(h.calls.save, [], "pinning does not apply a colour");
+    saved("#222222").click();
+    await settle();
+    assert.deepEqual(h.getPins(), ["#111111", "#333333"]);
+    assert.deepEqual(barColours(h), ["yellow", "#111111", "#333333", "blue"]);
+    saved("#444444").click();
+    await settle();
+    assert.deepEqual(h.getPins(), ["#111111", "#333333", "#444444"]);
+    assert.deepEqual(pinned(), ["#111111", "#333333", "#444444"]);
+    assert.equal(saved("#444444").getAttribute("aria-label"), "Unpin #444444 from toolbar");
+    assert.deepEqual(barColours(h), ["yellow", "#111111", "#333333", "#444444"]);
+    // Leaving Edit mode restores ordinary highlight swatches.
+    h.ui.querySelector(".edit-colours").click();
+    saved("#222222").click();
+    assert.deepEqual(h.calls.save, ["#222222"]);
+    // Reopening the toolbox leaves Edit mode.
+    h.toolbox.hide();
+    h.toolbox.show({ rect: { left: 0, bottom: 0 }, editing: [] });
+    assert.equal(h.ui.querySelector(".palette-details").hasAttribute("data-editing"), false);
+  } finally {
+    h.close();
+  }
+});
+
+test("a failed pin write restores the previous toolbar and reports the error", async () => {
+  const h = harness({ colors: ["#111111", "#222222", "#333333", "#444444"], failPins: true });
+  try {
+    h.toolbox.show({ rect: { left: 0, bottom: 0 }, editing: [] });
+    await settle();
+    h.ui.querySelector(".edit-colours").click();
+    h.ui.querySelector('.saved-swatch[data-color="#111111"]').click();
+    await settle();
+    assert.deepEqual(barColours(h), ["yellow", "#111111", "#222222", "#333333"]);
+    assert.equal(
+      h.ui.querySelector('.saved-swatch[data-color="#111111"]').getAttribute("aria-pressed"),
+      "true",
+    );
+    assert.match(h.calls.error[0]?.message, /pin write failed/);
+  } finally {
+    h.close();
+  }
+});
+
+test("explicit pins are kept, stale ones ignored, and deletion unpins", async () => {
+  const h = harness({
+    colors: ["#111111", "#222222"],
+    pins: ["#222222", "#999999"],
+  });
+  try {
+    h.toolbox.show({ rect: { left: 0, bottom: 0 }, editing: [] });
+    await settle();
+    assert.deepEqual(barColours(h), ["yellow", "#222222", "blue", "green"]);
+    h.ui.querySelector(".edit-colours").click();
+    h.ui.querySelector('[aria-label="Delete saved colour #222222"]').click();
+    await settle();
+    await settle();
+    assert.deepEqual(h.getPins(), ["#999999"]);
+    // An explicit choice is respected: #111111 is not pinned automatically.
+    assert.deepEqual(barColours(h), ["yellow", "blue", "green", "pink"]);
+  } finally {
+    h.close();
+  }
+});
+
+test("local saved colours shape the toolbar before the first show", async () => {
+  const h = harness({ peek: ["#abcdef"] });
+  try {
+    await settle();
+    assert.deepEqual(barColours(h), ["yellow", "#abcdef", "blue", "green"]);
+  } finally {
+    h.close();
+  }
+});
+
+test("the + tile reveals the custom colour field and Apply saves it", () => {
+  const h = harness();
+  try {
+    h.toolbox.show({ rect: { left: 0, bottom: 0 }, editing: [] });
+    const add = h.ui.querySelector(".add-colour");
+    const field = h.ui.querySelector(".custom");
+    assert.equal(field.hidden, true);
+    add.click();
+    assert.equal(field.hidden, false);
+    assert.equal(add.getAttribute("aria-expanded"), "true");
+    assert.equal(h.ui.activeElement, h.ui.querySelector('[aria-label="Custom colour hex code"]'));
+    h.toolbox.show({ rect: { left: 0, bottom: 0 }, editing: [] });
+    assert.equal(field.hidden, true, "a new toolbox starts with the field closed");
   } finally {
     h.close();
   }

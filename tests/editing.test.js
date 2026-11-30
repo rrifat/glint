@@ -48,7 +48,12 @@ test("select, recolour and remove on the page without creating duplicates", asyn
   ];
   w.browser = {
     storage: {
-      local: { get: async (key) => ({ [key]: structuredClone(rows) }) },
+      local: {
+        get: async (key) =>
+          String(key).startsWith("annotations:")
+            ? { [key]: structuredClone(rows) }
+            : {},
+      },
       onChanged: { addListener() {} },
     },
     runtime: {
@@ -104,21 +109,21 @@ test("select, recolour and remove on the page without creating duplicates", asyn
     select();
     const moreColours = ui.querySelector(".custom-toggle");
     assert.equal(ui.querySelectorAll(".toolbar .swatch").length, 4);
-    assert.equal(ui.querySelectorAll(".extra-swatches .swatch").length, 4);
+    // Yellow, the saved colour, then presets fill the toolbar.
+    assert.deepEqual(
+      [...ui.querySelectorAll(".toolbar .swatch")].map((b) => b.dataset.color),
+      ["yellow", "#123456", "blue", "green"],
+    );
+    assert.equal(ui.querySelectorAll(".extra-swatches .swatch").length, 5);
     assert.equal(ui.querySelector(".palette-details").hidden, true);
     moreColours.focus();
     moreColours.click();
     assert.equal(moreColours.getAttribute("aria-expanded"), "true");
     assert.equal(ui.querySelector(".palette-details").hidden, false);
     assert.equal(ui.activeElement, moreColours);
-    assert.equal(
-      ui.querySelector(".saved-section").nextElementSibling,
-      ui.querySelector(".custom-caption"),
-    );
-    assert.equal(
-      ui.querySelector(".custom-caption").nextElementSibling,
-      ui.querySelector(".custom"),
-    );
+    assert.equal(ui.querySelector(".custom").hidden, true);
+    ui.querySelector(".add-colour").click();
+    assert.equal(ui.querySelector(".custom").hidden, false);
     const hex = ui.querySelector('[aria-label="Custom colour hex code"]');
     hex.value = "#bad";
     ui.querySelector(".apply").click();
@@ -155,6 +160,7 @@ test("select, recolour and remove on the page without creating duplicates", asyn
     );
     const remove = ui.querySelector('[aria-label="Remove highlight"]');
     await settle();
+    ui.querySelector(".edit-colours").click();
     ui.querySelector('[aria-label="Delete saved colour #123456"]').click();
     await settle();
     assert.equal(ui.querySelector('[aria-label="Highlight #123456"]'), null);

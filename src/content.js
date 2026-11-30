@@ -1,5 +1,5 @@
 import { captureContext } from "./context-capture.js";
-import { SAVED_COLORS_KEY } from "./saved-colors.js";
+import { SAVED_COLORS_KEY, PINNED_COLORS_KEY } from "./saved-colors.js";
 import { adapterFor } from "./adapters.js";
 import { browser, onMessage } from "./browser.js";
 import { createRestoreEngine } from "./restore-engine.js";
@@ -468,7 +468,10 @@ observer.observe(document.body, {
 browser.storage.onChanged.addListener((changes, area) => {
   if (!extensionActive || area !== "local") return;
   if (changes[keyFor(conversation)]) void reload().catch(reportError);
-  if (changes[SAVED_COLORS_KEY] && toolbox.isVisible())
+  if (
+    (changes[SAVED_COLORS_KEY] || changes[PINNED_COLORS_KEY]) &&
+    toolbox.isVisible()
+  )
     void toolbox.refreshSavedColors();
 });
 const messageHandlers = {

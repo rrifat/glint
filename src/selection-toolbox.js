@@ -1,5 +1,12 @@
 import { COLORS, colorValue, textColor } from "./colors.js";
-import { loadSavedColors, deleteSavedColor } from "./saved-colors.js";
+import {
+  loadSavedColors,
+  deleteSavedColor,
+  peekSavedColors,
+  loadPinnedColors,
+  savePinnedColors,
+  MAX_PINNED_COLORS,
+} from "./saved-colors.js";
 
 // The floating selection toolbox owns its own shadow DOM, colour controls,
 // drag/positioning and saved-colour management. It holds no annotation or
@@ -13,19 +20,45 @@ button,input{font:inherit;box-sizing:border-box}button{cursor:pointer}button:foc
 .divider{width:1px;height:22px;background:var(--line);flex:none;margin:0 2px}
 .drag-handle,.custom-toggle,.remove{display:grid;place-items:center;flex:none;width:32px;height:32px;padding:0;border:0;border-radius:7px;background:transparent;color:var(--muted)}.custom-toggle{position:relative}
 .drag-handle{touch-action:none;user-select:none;cursor:grab}.drag-handle svg{width:13px;height:18px;pointer-events:none}.drag-handle:hover,.drag-handle[data-dragging],.custom-toggle:hover,.custom-toggle[aria-expanded=true],.remove:hover{background:var(--raised);color:var(--ink)}.drag-handle[data-dragging]{cursor:grabbing}
-.swatches{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.toolbar .swatches{flex-wrap:nowrap;gap:5px}
-.swatch{flex:none;width:29px;height:29px;border:1px solid #0005;border-radius:50%;background:var(--swatch);box-shadow:inset 0 1px 1px #fff6,0 1px 2px #0004;display:grid;place-items:center;padding:0;color:var(--swatch-ink)}
+.swatches{display:flex;align-items:center;gap:5px;flex-wrap:nowrap}
+.swatch{position:relative;flex:none;width:29px;height:29px;border:1px solid #0005;border-radius:50%;background:var(--swatch);box-shadow:inset 0 1px 1px #fff6,0 1px 2px #0004;display:grid;place-items:center;padding:0;color:var(--swatch-ink)}
 .swatch[aria-pressed=true]{box-shadow:inset 0 0 0 2px var(--ink),0 1px 2px #0004}.swatch[aria-pressed=true]::after{content:'✓';font-weight:800;font-size:15px}.swatch:hover{box-shadow:0 0 0 3px var(--raised),inset 0 1px 1px #fff6}.swatch[aria-pressed=true]:hover{box-shadow:0 0 0 3px var(--raised),inset 0 0 0 2px var(--ink)}.swatch:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .custom-toggle svg,.remove svg{width:18px;height:18px;pointer-events:none}.custom-toggle[data-active=true]::after{content:'';position:absolute;right:3px;bottom:3px;width:5px;height:5px;border-radius:50%;background:var(--focus)}.remove{color:var(--danger)}.remove:hover{color:var(--danger)}
-.palette-details{border-top:1px solid var(--line);padding:12px 13px 13px}.caption{font-size:10px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin:0 0 9px}.extra-swatches{margin-bottom:12px}
-.saved-section{border-top:1px solid var(--line);padding-top:11px;margin-bottom:13px}.saved-swatches{max-height:112px;overflow-y:auto;gap:8px}.saved-colour{display:flex;align-items:center;gap:4px}.delete-saved-colour{display:grid;place-items:center;flex:none;width:24px;height:28px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--muted);font-size:18px;line-height:1}.delete-saved-colour:hover{background:var(--raised);color:var(--danger)}
-.custom{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.custom input[type=color]{width:32px;height:32px;padding:3px;border:1px solid var(--line);border-radius:6px;background:var(--raised)}.custom input[type=text]{width:82px;min-width:0;height:32px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--raised);color:var(--ink);font:12px/1.4 ui-monospace,monospace}.apply{height:32px;background:#d9e7ff;color:#182538;border:0;border-radius:6px;padding:6px 9px;font-size:11px;font-weight:700}.apply:hover{background:#edf4ff}
-.organise-saved{border-top:1px solid var(--line);margin-top:12px;padding-top:10px;display:flex;gap:6px;flex-wrap:wrap}.organise-saved button,.organise-saved select{background:var(--raised);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:6px}.organise-saved select{max-width:230px}
-.status{position:fixed;bottom:20px;left:20px;background:#202630;color:white;padding:12px;border-radius:8px;font:14px system-ui;z-index:2147483647}[hidden]{display:none!important}
+.palette-details{contain:inline-size;border-top:1px solid var(--line);padding:11px 12px 12px}
+.grid{display:grid;grid-template-columns:repeat(6,29px);justify-content:space-between;column-gap:6px;row-gap:9px}.extra-swatches{grid-template-columns:repeat(7,24px);column-gap:5px}.extra-swatches .swatch{width:24px;height:24px}.extra-swatches .swatch[aria-pressed=true]::after{font-size:12px}
+.caption{font-size:10px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin:0}
+.colours-head{display:flex;justify-content:space-between;align-items:center;min-height:24px;margin:12px 0 7px}
+.edit-colours{border:0;background:transparent;color:var(--focus);font-size:11px;font-weight:600;padding:3px 7px;margin-right:-7px;border-radius:5px}.edit-colours:hover,.edit-colours[aria-pressed=true]{background:var(--raised)}
+.saved-colour{position:relative;width:29px;height:29px}
+.saved-swatch .pin{display:none;width:14px;height:14px;pointer-events:none}
+.delete-saved-colour{position:absolute;top:-6px;right:-6px;display:none;place-items:center;width:18px;height:18px;padding:0;border:1.5px solid var(--danger);border-radius:50%;background:var(--surface);color:var(--danger)}.delete-saved-colour svg{width:8px;height:8px;pointer-events:none}.delete-saved-colour:hover{background:var(--danger);color:var(--surface)}
+.palette-details[data-editing] .delete-saved-colour{display:grid}
+.palette-details[data-editing] .saved-swatch::after{content:none}
+.palette-details[data-editing] .saved-swatch[aria-pressed=true] .pin{display:block}
+.add-colour{display:grid;place-items:center;width:29px;height:29px;padding:0;border:1.5px dashed var(--muted);border-radius:50%;background:transparent;color:var(--muted)}.add-colour svg{width:14px;height:14px;pointer-events:none}.add-colour:hover{color:var(--ink);border-color:var(--ink)}.add-colour[aria-expanded=true]{border-style:solid;border-color:var(--focus);color:var(--focus)}
+.edit-hint{margin:10px 0 0;font-size:11px;color:var(--muted)}
+.custom{display:flex;align-items:stretch;height:34px;margin-top:12px;border:1px solid var(--line);border-radius:8px;background:var(--raised);overflow:hidden}.custom:focus-within{border-color:var(--focus)}.custom :focus-visible{outline-offset:-2px}
+.custom input[type=color]{flex:none;width:34px;height:100%;padding:7px;border:0;border-right:1px solid var(--line);background:transparent;cursor:pointer;-webkit-appearance:none;appearance:none}.custom input[type=color]::-webkit-color-swatch-wrapper{padding:0}.custom input[type=color]::-webkit-color-swatch{border:1px solid #0005;border-radius:50%}.custom input[type=color]::-moz-color-swatch{border:1px solid #0005;border-radius:50%}
+.custom input[type=text]{flex:1;min-width:0;height:100%;padding:0 9px;border:0;background:transparent;color:var(--ink);font:12px/1.4 ui-monospace,monospace}.custom input[type=text]:focus-visible{outline:none}.custom input[aria-invalid=true]{color:var(--danger)}
+.apply{flex:none;border:0;background:var(--focus);color:#182538;padding:0 13px;font-size:11px;font-weight:700}.apply:hover{background:#c6dbff}
+.organise-saved{border-top:1px solid var(--line);margin-top:12px;padding-top:10px;display:flex;gap:6px;flex-wrap:wrap}.organise-saved button,.organise-saved select{background:var(--raised);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:6px}.organise-saved select{max-width:100%}
+.status{position:fixed;bottom:20px;left:20px;max-width:min(380px,calc(100vw - 40px));background:#252d38;color:#f4f7fb;border:1px solid #546173;padding:9px 15px;border-radius:18px;box-shadow:0 10px 28px #0d152340;font:13px/1.4 system-ui;z-index:2147483647;box-sizing:border-box}[hidden]{display:none!important}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 @media(prefers-color-scheme:dark){.palette{--surface:#252d38;--raised:#374251;--line:#546173;box-shadow:0 18px 44px #0009,0 3px 10px #0006}}
 @media(max-width:300px){.toolbar{flex-wrap:wrap}.toolbar .swatches{flex:1}.divider{display:none}}
-</style><div class="palette" role="group" aria-label="Highlight controls" hidden><div class="toolbar"><button type="button" class="drag-handle" aria-label="Move highlight toolbox" title="Drag to move, or focus and use arrow keys"><svg viewBox="0 0 12 16" fill="currentColor" aria-hidden="true"><circle cx="4" cy="4" r="1"/><circle cx="8" cy="4" r="1"/><circle cx="4" cy="8" r="1"/><circle cx="8" cy="8" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="8" cy="12" r="1"/></svg></button><span class="divider" aria-hidden="true"></span><div class="swatches" role="group" aria-label="Common highlight colours"></div><span class="divider" aria-hidden="true"></span><button type="button" class="custom-toggle" aria-label="More highlight colours" title="More colours" aria-expanded="false"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></button></div><div class="palette-details" hidden><div class="caption">More colours</div><div class="swatches extra-swatches" role="group" aria-label="Additional highlight colours"></div><div class="caption custom-caption">Custom colour</div><div class="custom"><input type="color" value="#ffe082" aria-label="Custom colour picker"><input type="text" value="#ffe082" aria-label="Custom colour hex code" spellcheck="false" maxlength="7"><button class="apply">Apply</button></div></div></div><div class="status" role="status" hidden></div>`;
+@media(forced-colors:active){.swatch,.add-colour,.delete-saved-colour{forced-color-adjust:none}}
+</style><div class="palette" role="group" aria-label="Highlight controls" hidden><div class="toolbar"><button type="button" class="drag-handle" aria-label="Move highlight toolbox" title="Drag to move, or focus and use arrow keys"><svg viewBox="0 0 12 16" fill="currentColor" aria-hidden="true"><circle cx="4" cy="4" r="1"/><circle cx="8" cy="4" r="1"/><circle cx="4" cy="8" r="1"/><circle cx="8" cy="8" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="8" cy="12" r="1"/></svg></button><span class="divider" aria-hidden="true"></span><div class="swatches" role="group" aria-label="Toolbar highlight colours"></div><span class="divider" aria-hidden="true"></span><button type="button" class="custom-toggle" aria-label="More highlight colours" title="More colours" aria-expanded="false"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></button></div><div class="palette-details" hidden><div class="grid extra-swatches" role="group" aria-label="More highlight colours"></div><div class="colours-head"><div class="caption" id="your-colours">Your colours</div><button type="button" class="edit-colours" aria-pressed="false" aria-label="Edit your colours" hidden>Edit</button></div><div class="grid saved-swatches" role="group" aria-labelledby="your-colours"></div><p class="edit-hint" hidden>Pin up to three to the toolbar. Deleting a colour keeps your highlights.</p><div class="custom" hidden><input type="color" value="#ffe082" aria-label="Custom colour picker"><input type="text" value="#ffe082" aria-label="Custom colour hex code" spellcheck="false" maxlength="7"><button type="button" class="apply" aria-label="Apply and save custom colour">Apply</button></div></div></div><div class="status" role="status" hidden></div>`;
+
+const PIN_ICON =
+  '<svg class="pin" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16 9V4h1a1 1 0 0 0 0-2H7a1 1 0 0 0 0 2h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"/></svg>';
+const CROSS_ICON =
+  '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M2 2l6 6M8 2l-6 6"/></svg>';
+const PLUS_ICON =
+  '<svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M7 2v10M2 7h10"/></svg>';
+// Yellow always leads the toolbar; these presets only fill slots the user's
+// own colours do not.
+const LEAD_COLOR = "yellow";
+const FALLBACK_COLORS = ["blue", "green", "pink"];
 
 export function createSelectionToolbox({
   onSave,
@@ -35,6 +68,9 @@ export function createSelectionToolbox({
   onRequestDismiss,
   loadColors = loadSavedColors,
   removeColor = deleteSavedColor,
+  peekColors = peekSavedColors,
+  loadPins = loadPinnedColors,
+  savePins = savePinnedColors,
   document: doc = document,
   window: win = window,
 } = {}) {
@@ -52,6 +88,11 @@ export function createSelectionToolbox({
   const picker = custom.querySelector("[type=color]");
   const hex = custom.querySelector("[type=text]");
   const customToggle = shadow.querySelector(".custom-toggle");
+  const barSwatches = shadow.querySelector(".toolbar .swatches");
+  const extraSwatches = shadow.querySelector(".extra-swatches");
+  const savedSwatches = shadow.querySelector(".saved-swatches");
+  const editButton = shadow.querySelector(".edit-colours");
+  const editHint = shadow.querySelector(".edit-hint");
   let statusTimer;
   function notify(message, persistent = false) {
     if (!active) return;
@@ -61,9 +102,9 @@ export function createSelectionToolbox({
     if (!persistent) statusTimer = setTimeout(() => (status.hidden = true), 5000);
   }
 
-  const commonColors = ["yellow", "blue", "green", "pink"];
   function swatch(color) {
     const button = doc.createElement("button");
+    button.type = "button";
     button.className = "swatch";
     button.dataset.color = color;
     button.style.setProperty("--swatch", colorValue(color));
@@ -71,78 +112,212 @@ export function createSelectionToolbox({
     button.title = `Highlight ${color}`;
     button.setAttribute("aria-label", button.title);
     button.addEventListener("mousedown", (event) => event.preventDefault());
-    button.addEventListener("click", () => onSave?.(color));
+    button.addEventListener("click", () => {
+      if (managing && button.classList.contains("saved-swatch"))
+        void togglePin(color);
+      else onSave?.(color);
+    });
     return button;
   }
-  for (const color of commonColors)
-    shadow.querySelector(".toolbar .swatches").append(swatch(color));
-  for (const color of COLORS.filter((color) => !commonColors.includes(color)))
-    shadow.querySelector(".extra-swatches").append(swatch(color));
 
-  const savedSection = doc.createElement("div");
-  savedSection.className = "saved-section";
-  savedSection.hidden = true;
-  const savedCaption = doc.createElement("div");
-  savedCaption.className = "caption";
-  savedCaption.textContent = "Saved custom colours";
-  const savedSwatches = doc.createElement("div");
-  savedSwatches.className = "swatches saved-swatches";
-  savedSwatches.setAttribute("aria-label", "Saved custom colours");
-  savedSection.append(savedCaption, savedSwatches);
-  shadow.querySelector(".custom-caption").before(savedSection);
-  let savedRequest = 0;
+  let savedColors = [];
+  // null until the user pins or unpins anything; see pinnedColors().
+  let pins = null;
+  let managing = false;
+  let barRendered = [];
   let currentEditing = [];
 
-  async function refreshSavedColors() {
-    if (!active) return;
-    const request = ++savedRequest;
+  const addTile = doc.createElement("button");
+  addTile.type = "button";
+  addTile.className = "add-colour";
+  addTile.innerHTML = PLUS_ICON;
+  addTile.title = "Add a custom colour";
+  addTile.setAttribute("aria-label", addTile.title);
+  addTile.setAttribute("aria-expanded", "false");
+  addTile.addEventListener("mousedown", (event) => event.preventDefault());
+  addTile.addEventListener("click", () => {
+    setAddOpen(custom.hidden);
+    if (!custom.hidden) hex.focus();
+  });
+  savedSwatches.append(addTile);
+
+  function setAddOpen(open) {
+    custom.hidden = !open;
+    addTile.setAttribute("aria-expanded", String(open));
+    positionPalette();
+  }
+
+  // The user's colours on the toolbar: explicit pins, or the first saved ones.
+  function pinnedColors() {
+    return (pins ?? savedColors)
+      .filter((color) => savedColors.includes(color))
+      .slice(0, MAX_PINNED_COLORS);
+  }
+  function barColors() {
+    return [LEAD_COLOR, ...[...pinnedColors(), ...FALLBACK_COLORS].slice(0, 3)];
+  }
+
+  // Re-renders only when the colour list changes, so focus survives refreshes.
+  function renderBar() {
+    const next = barColors();
+    if (next.join() !== barRendered.join()) {
+      barRendered = next;
+      barSwatches.replaceChildren(...next.map(swatch));
+    }
+    const extras = COLORS.filter((color) => !next.includes(color));
+    if (
+      extras.join() !==
+      [...extraSwatches.children].map((b) => b.dataset.color).join()
+    )
+      extraSwatches.replaceChildren(...extras.map(swatch));
+  }
+
+  function savedEntry(color) {
+    const button = swatch(color);
+    button.classList.add("saved-swatch");
+    button.insertAdjacentHTML("beforeend", PIN_ICON);
+    const entry = doc.createElement("span");
+    entry.className = "saved-colour";
+    const remove = doc.createElement("button");
+    remove.type = "button";
+    remove.className = "delete-saved-colour";
+    remove.innerHTML = CROSS_ICON;
+    remove.title = `Delete saved colour ${color}`;
+    remove.setAttribute("aria-label", remove.title);
+    remove.addEventListener("mousedown", (event) => event.preventDefault());
+    remove.addEventListener("click", async () => {
+      remove.disabled = true;
+      try {
+        await removeColor(color);
+        if (pins?.includes(color)) {
+          pins = pins.filter((value) => value !== color);
+          // Stale pins are ignored when rendering, so a failed cleanup is harmless.
+          void Promise.resolve(savePins(pins)).catch(() => {});
+        }
+        await refreshSavedColors();
+        (managing && savedColors.length ? editButton : addTile).focus();
+        notify("Saved colour deleted. Existing highlights are unchanged.");
+      } catch (error) {
+        onError?.(error);
+        remove.disabled = false;
+      }
+    });
+    entry.append(button, remove);
+    return entry;
+  }
+
+  function renderSaved() {
+    savedSwatches.replaceChildren(...savedColors.map(savedEntry), addTile);
+    editButton.hidden = !savedColors.length;
+    if (!savedColors.length && managing) setManaging(false);
+    else labelSaved();
+  }
+
+  function labelSaved() {
+    for (const button of savedSwatches.querySelectorAll(".saved-swatch")) {
+      const color = button.dataset.color;
+      const label = !managing
+        ? `Highlight ${color}`
+        : pinnedColors().includes(color)
+          ? `Unpin ${color} from toolbar`
+          : `Pin ${color} to toolbar`;
+      button.title = label;
+      button.setAttribute("aria-label", label);
+    }
+  }
+
+  function markPressed() {
+    const chosen = new Set(currentEditing.map((a) => colorValue(a.color)));
+    for (const button of shadow.querySelectorAll(".swatch")) {
+      const pressed =
+        managing && button.classList.contains("saved-swatch")
+          ? pinnedColors().includes(button.dataset.color)
+          : chosen.size === 1 && chosen.has(colorValue(button.dataset.color));
+      button.setAttribute("aria-pressed", String(pressed));
+    }
+    const raw = new Set(currentEditing.map((a) => a.color));
+    const value = chosen.size === 1 ? [...chosen][0] : null;
+    const hiddenChoice =
+      value !== null && !barRendered.map(colorValue).includes(value);
+    customToggle.dataset.active = String(hiddenChoice);
+    customToggle.title = hiddenChoice
+      ? `More colours · ${[...raw][0]} selected`
+      : "More colours";
+  }
+
+  function setManaging(on) {
+    managing = on;
+    paletteDetails.toggleAttribute("data-editing", on);
+    editButton.textContent = on ? "Done" : "Edit";
+    editButton.setAttribute("aria-pressed", String(on));
+    editButton.setAttribute(
+      "aria-label",
+      on ? "Finish editing your colours" : "Edit your colours",
+    );
+    editHint.hidden = !on;
+    addTile.hidden = on;
+    if (on) setAddOpen(false);
+    labelSaved();
+    markPressed();
+    positionPalette();
+  }
+  editButton.addEventListener("mousedown", (event) => event.preventDefault());
+  editButton.addEventListener("click", () => setManaging(!managing));
+
+  async function togglePin(color) {
+    const previous = pins;
+    const current = pinnedColors();
+    if (current.includes(color))
+      pins = current.filter((value) => value !== color);
+    else if (current.length >= MAX_PINNED_COLORS) {
+      notify("The toolbar holds three of your colours. Unpin one first.");
+      return;
+    } else pins = [...current, color];
+    renderBar();
+    labelSaved();
+    markPressed();
     try {
-      const colors = await loadColors();
-      if (request !== savedRequest || palette.hidden) return;
-      const activeColors = new Set(
-        currentEditing.map((a) => colorValue(a.color)),
-      );
-      savedSwatches.replaceChildren(
-        ...colors.map((color) => {
-          const button = swatch(color);
-          button.setAttribute(
-            "aria-pressed",
-            String(activeColors.size === 1 && activeColors.has(color)),
-          );
-          const entry = doc.createElement("span");
-          entry.className = "saved-colour";
-          const remove = doc.createElement("button");
-          remove.className = "delete-saved-colour";
-          remove.textContent = "×";
-          remove.title = `Delete saved colour ${color}`;
-          remove.setAttribute("aria-label", remove.title);
-          remove.addEventListener("mousedown", (event) =>
-            event.preventDefault(),
-          );
-          remove.addEventListener("click", async () => {
-            remove.disabled = true;
-            try {
-              await removeColor(color);
-              await refreshSavedColors();
-              customToggle.focus();
-              notify("Saved colour deleted. Existing highlights are unchanged.");
-            } catch (error) {
-              onError?.(error);
-              remove.disabled = false;
-            }
-          });
-          entry.append(button, remove);
-          return entry;
-        }),
-      );
-      savedSection.hidden = !colors.length;
-      positionPalette();
+      await savePins(pins);
     } catch (error) {
+      pins = previous;
+      renderBar();
+      labelSaved();
+      markPressed();
       onError?.(error);
     }
   }
 
-  custom.querySelector(".apply").textContent = "Apply & save";
+  function applyColours(colors, pinned) {
+    savedColors = colors;
+    pins = pinned;
+    renderBar();
+    renderSaved();
+    markPressed();
+    positionPalette();
+  }
+
+  let savedRequest = 0;
+  async function refreshSavedColors() {
+    if (!active) return;
+    const request = ++savedRequest;
+    try {
+      const [colors, pinned] = await Promise.all([loadColors(), loadPins()]);
+      if (!active || request !== savedRequest) return;
+      applyColours(colors, pinned);
+    } catch (error) {
+      if (active && request === savedRequest) onError?.(error);
+    }
+  }
+
+  renderBar();
+  // Read local preferences early so the first toolbox already shows the user's
+  // colours. show() performs the authoritative load and reports failures.
+  void Promise.all([peekColors(), loadPins()])
+    .then(([colors, pinned]) => {
+      if (!active || savedRequest || !colors) return;
+      applyColours(colors, pinned);
+    })
+    .catch(() => {});
 
   const dragHandle = shadow.querySelector(".drag-handle");
   let paletteRect;
@@ -322,19 +497,9 @@ export function createSelectionToolbox({
     removeButton.setAttribute("aria-label", label);
     removeButton.title = label;
     const colors = new Set(currentEditing.map((a) => a.color));
-    for (const button of shadow.querySelectorAll(".swatch"))
-      button.setAttribute(
-        "aria-pressed",
-        String(colors.size === 1 && colors.has(button.dataset.color)),
-      );
-    const chosen = colors.size === 1 ? [...colors][0] : null;
-    customToggle.dataset.active = String(
-      chosen !== null && !commonColors.includes(chosen),
-    );
-    customToggle.title =
-      chosen && !commonColors.includes(chosen)
-        ? `More colours · ${chosen} selected`
-        : "More colours";
+    if (managing) setManaging(false);
+    setAddOpen(false);
+    markPressed();
     if (colors.size === 1) {
       picker.value = colorValue([...colors][0]);
       hex.value = picker.value;

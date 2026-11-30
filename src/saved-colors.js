@@ -38,3 +38,33 @@ export async function readSavedColors(storage) {
       .flatMap(([, rows]) => rows.map((row) => row.color)),
   );
 }
+
+// Toolbar pins are a profile-local preference: excluded from backups and sync.
+export const PINNED_COLORS_KEY = "glint-toolbar-pins-v1";
+export const MAX_PINNED_COLORS = 3;
+const localStorageArea = () => browser?.storage?.local;
+// null means the user has never chosen, so the toolbar uses the first saved
+// colours; an explicit empty list keeps only yellow and the presets.
+export async function loadPinnedColors() {
+  const storage = localStorageArea();
+  if (!storage?.get) return null;
+  const stored = (await storage.get(PINNED_COLORS_KEY))?.[PINNED_COLORS_KEY];
+  return Array.isArray(stored)
+    ? customColors(stored).slice(0, MAX_PINNED_COLORS)
+    : null;
+}
+export async function savePinnedColors(colors) {
+  const storage = localStorageArea();
+  if (!storage?.set) throw new Error("Could not save toolbar colours.");
+  await storage.set({
+    [PINNED_COLORS_KEY]: customColors(colors).slice(0, MAX_PINNED_COLORS),
+  });
+}
+// Direct read for an immediate toolbar; null until the background has created
+// the saved-colour key (older profiles), so callers keep their fallback.
+export async function peekSavedColors() {
+  const storage = localStorageArea();
+  if (!storage?.get) return null;
+  const stored = (await storage.get(SAVED_COLORS_KEY))?.[SAVED_COLORS_KEY];
+  return Array.isArray(stored) ? customColors(stored) : null;
+}

@@ -247,7 +247,7 @@ try {
     if (process.env.GLINT_TOOLBOX_VISUAL === "1")
       await evaluate(
         transfer,
-        `chrome.storage.local.set({ 'saved-custom-colors-v1': ['#ffb3b3', '#b6e8c6'] })`,
+        `chrome.storage.local.set({ 'saved-custom-colors-v1': ['#ffb3b3', '#b6e8c6', '#c0a4ea', '#14d8c8', '#f7ce8d', '#ff4757', '#bfe3ff'] })`,
       );
     // Bring the page forward before pointer input; newer Chromium versions
     // otherwise blur the toolbox while activating its previously background tab.
@@ -275,6 +275,14 @@ try {
       await until(async () =>
         (await nodes()).some((node) =>
           node.attributes?.includes("custom-toggle"),
+        ),
+      );
+      // Saved colours replace the rarely used presets after yellow.
+      await until(async () =>
+        (await nodes()).some(
+          (node) =>
+            node.attributes?.includes("swatch") &&
+            node.attributes?.includes("#ffb3b3"),
         ),
       );
       const compact = await command("Page.captureScreenshot", {}, source);
@@ -309,10 +317,71 @@ try {
         { features: [{ name: "prefers-color-scheme", value: "dark" }] },
         source,
       );
+      // Many saved colours must wrap rather than widen the toolbox.
+      await until(async () =>
+        (await nodes()).some((node) =>
+          node.attributes?.includes("delete-saved-colour"),
+        ),
+      );
+      const snapshot = await nodes();
+      const byClass = (name) =>
+        snapshot.find(
+          (node) =>
+            node.attributes?.[node.attributes.indexOf("class") + 1] === name,
+        );
+      const right = async (node) => {
+        const { model } = await command(
+          "DOM.getBoxModel",
+          { nodeId: node.nodeId },
+          source,
+        );
+        return model.border[2];
+      };
+      // The toolbar stretches with the panel, so compare against its last
+      // control: the panel may only extend past it by its own padding.
+      const slack =
+        (await right(byClass("palette"))) -
+        (await right(byClass("custom-toggle")));
+      assert.ok(
+        slack <= 16,
+        `Saved colours widened the toolbox by ${slack}px beyond its toolbar`,
+      );
       const expanded = await command("Page.captureScreenshot", {}, source);
       await writeFile(
         join(work, "toolbox-expanded-dark.png"),
         Buffer.from(expanded.data, "base64"),
+      );
+      const inToolbox = (body) =>
+        command(
+          "Runtime.callFunctionOn",
+          {
+            objectId: object.objectId,
+            functionDeclaration: `function(){const root=this.getRootNode();${body}}`,
+            returnByValue: true,
+          },
+          source,
+        );
+      await inToolbox(
+        "root.querySelector('.edit-colours').click();root.querySelector('.saved-swatch[data-color=\"#c0a4ea\"]').click();setTimeout(()=>root.querySelector('.saved-swatch[data-color=\"#ff4757\"]').click(),50);",
+      );
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      const managing = await command("Page.captureScreenshot", {}, source);
+      await writeFile(
+        join(work, "toolbox-edit-colours.png"),
+        Buffer.from(managing.data, "base64"),
+      );
+      const bar = await inToolbox(
+        "return [...root.querySelectorAll('.toolbar .swatch')].map(b=>b.dataset.color)",
+      );
+      assert.deepEqual(bar.result.value, ["yellow", "#ffb3b3", "#b6e8c6", "#ff4757"]);
+      await inToolbox(
+        "root.querySelector('.edit-colours').click();root.querySelector('.add-colour').click();",
+      );
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      const adding = await command("Page.captureScreenshot", {}, source);
+      await writeFile(
+        join(work, "toolbox-add-colour.png"),
+        Buffer.from(adding.data, "base64"),
       );
       const blue = (await nodes()).find((node) => {
         const index = node.attributes?.indexOf("data-color") ?? -1;
@@ -349,7 +418,7 @@ try {
         Buffer.from(editing.data, "base64"),
       );
       console.log(
-        "PASS: installed toolbox compact, expanded and editing visual fixtures.",
+        "PASS: installed toolbox compact, expanded, pinning, add-colour and editing visual fixtures.",
       );
       console.log(`Isolated test profile and screenshots: ${work}`);
     } else {
