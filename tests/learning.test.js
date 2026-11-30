@@ -7,7 +7,6 @@ import {
   copyLearningSheet,
   learningMarkdown,
 } from "../src/learning-data.js";
-import { learningChanges } from "../src/learning-service.js";
 import {
   sourceRevision,
   reviewSchedule,
@@ -119,23 +118,12 @@ test("supplied flattened bank builds three whole expressions, source meanings, a
   );
   assert.equal(duplicate.entries[0].notes, "My edit");
 });
-test("study save is revision checked, preserves original and legacy fields, and cards schedule independently", async () => {
+test("stored sheets keep validation bounds and their card events still schedule independently", async () => {
   const key = `annotations:${row.conversation}`,
-    storage = store({ [key]: [row] }),
     sheet = await buildLearningSheet(row, 1000);
   for (const entry of sheet.entries) entry.card.enabled = true;
-  const request = {
-    conversation: row.conversation,
-    highlightId: row.id,
-    sourceRevision: await sourceRevision(row),
-    sheetRevision: "null",
-    sheet,
-  };
-  Object.assign(storage.data, await learningChanges(storage, request));
-  const saved = storage.data[key][0];
-  assert.deepEqual(saved.anchor, row.anchor);
-  assert.deepEqual(saved.context, row.context);
-  assert.deepEqual(saved.review, row.review);
+  const saved = { ...row, learningSheet: validateLearningSheet(sheet) },
+    storage = store({ [key]: [saved] });
   assert.equal(reviewCards(saved).length, 4);
   const card = sheet.entries[0].card;
   const changes = await reviewChanges(
@@ -146,7 +134,7 @@ test("study save is revision checked, preserves original and legacy fields, and 
       highlightId: row.id,
       cardId: card.id,
       reviewRevision: JSON.stringify(card),
-      sourceRevision: await sourceRevision(row),
+      sourceRevision: await sourceRevision(saved),
       eventId: "first",
       at: 1500,
       result: "remembered",
@@ -160,15 +148,6 @@ test("study save is revision checked, preserves original and legacy fields, and 
     1000,
   );
   assert.equal(reviewSchedule(saved, events).due, 1);
-  await assert.rejects(learningChanges(storage, request), /sheet changed/);
-  storage.data[key][0].context.after = "Changed source";
-  await assert.rejects(
-    learningChanges(storage, {
-      ...request,
-      sheetRevision: JSON.stringify(sheet),
-    }),
-    /source or study sheet changed/,
-  );
   assert.throws(
     () =>
       validateLearningSheet({
@@ -180,19 +159,6 @@ test("study save is revision checked, preserves original and legacy fields, and 
   const oversized = structuredClone(sheet);
   oversized.entries[0].notes = "x".repeat(2001);
   assert.throws(() => validateLearningSheet(oversized), /Invalid/);
-  const large = { ...row, note: "x".repeat(100000) },
-    largeStore = store({ [key]: [large] }),
-    largeSheet = await buildLearningSheet(large);
-  await assert.rejects(
-    learningChanges(largeStore, {
-      ...request,
-      sourceRevision: await sourceRevision(large),
-      sheetRevision: "null",
-      sheet: largeSheet,
-    }),
-    /96 KiB/,
-  );
-  assert.equal(largeStore.data[key][0].learningSheet, undefined);
 });
 test("format 6 round-trips sheets/card history and recovery copies have new disabled cards with no history", async () => {
   const sheet = await buildLearningSheet(row, 1000),

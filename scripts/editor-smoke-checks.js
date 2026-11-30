@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
 
-// Shared installed-browser acceptance. Responses below are authored fixtures;
-// this verifies editing/transport, not any assistant's teaching quality.
+// Shared installed-browser acceptance for the highlight editor and filters.
 export async function runEditorSmoke({
   evaluate,
   row,
   capture = async () => {},
-  copyRequest,
 }) {
   const call = (message) =>
     evaluate(
@@ -75,7 +73,7 @@ export async function runEditorSmoke({
   await until(() => evaluate(`!!${card}`));
   await evaluate(`${card}.querySelector('.editor').open=true`);
   await until(() =>
-    evaluate(`${card}.querySelectorAll('[role=tab]').length===4`),
+    evaluate(`${card}.querySelectorAll('[role=tab]').length===3`),
   );
   assert.equal(
     await evaluate(
@@ -91,7 +89,7 @@ export async function runEditorSmoke({
   );
   assert.equal(
     await evaluate(
-      `${card}.querySelector('.local-recall,.learning-ai,.language-discovery')===null`,
+      `${card}.querySelector('[data-section=english],.learning-editor,.local-recall,.learning-ai,.language-discovery')===null`,
     ),
     true,
   );
@@ -132,186 +130,17 @@ export async function runEditorSmoke({
   const common = await saved(bank.id);
   assert.equal(common.review.question, "What should I keep from this passage?");
   assert.equal(common.review.enabled, false);
-  await tab("english");
-  assert.equal(
-    await evaluate(`${card}.querySelector('.editor-footer').hidden`),
-    true,
-  );
-  await click("Build study sheet");
-  await until(() =>
-    evaluate(`${card}.querySelectorAll('.learning-entry').length===3`),
-  );
-  await edit("Usage notes 2", "Preserve this study edit");
-  await tab("note");
+  // Discard restores the saved note without touching other saved fields.
   await edit("Highlight note", "Discard only this general note");
   await click("Discard changes");
   await evaluate(`${card}.querySelector('.editor').open=true`);
-  await tab("english");
   assert.equal(
     await evaluate(
-      `${card}.querySelector('[aria-label="Usage notes 2"]').value`,
+      `${card}.querySelector('[aria-label="Highlight note"]').value`,
     ),
-    "Preserve this study edit",
+    common.note,
   );
-  await click("Enable selected cards for review");
-  await click("Save study sheet");
-  await until(
-    async () => (await saved(bank.id)).learningSheet?.entries.length === 3,
-  );
-  const sheet = (await saved(bank.id)).learningSheet;
-  assert.equal(
-    sheet.entries.every((entry) => entry.card.enabled),
-    true,
-  );
-  assert.equal((await saved(bank.id)).note, common.note);
   assert.deepEqual((await saved(bank.id)).review, common.review);
-  await capture("english", card);
-  await evaluate(`${card}.querySelector('.learning-exchange').open=true`);
-  await capture("assistant-copy", card);
-  if (copyRequest) await copyRequest(card);
-  else await click("Copy request");
-  await until(() =>
-    evaluate(
-      `${card}.querySelector('[aria-label="Learning request to copy"]').value.includes('SOURCE JSON:')`,
-    ),
-  );
-  await until(() =>
-    evaluate(
-      `${card}.querySelector('.exchange-step:not([hidden])').dataset.step==='2'||!${card}.querySelector('.exchange-request').hidden&&!${card}.querySelector('.exchange-request').nextElementSibling.hidden`,
-    ),
-  );
-  if (
-    await evaluate(
-      `${card}.querySelector('.exchange-step:not([hidden])').dataset.step==='1'`,
-    )
-  ) {
-    console.log(
-      "Clipboard unavailable to browser automation; exercising the explicit manual-copy continuation.",
-    );
-    await click("I've copied the request");
-  } else
-    console.log(
-      "PASS: Copy request advances to Paste with the request on the clipboard.",
-    );
-  await until(() =>
-    evaluate(
-      `${card}.querySelector('.exchange-step:not([hidden])').dataset.step==='2'`,
-    ),
-  );
-  await capture("assistant-paste", card);
-  const copiedRequest = await evaluate(
-    `${card}.querySelector('[aria-label="Learning request to copy"]').value`,
-  );
-  await edit("Assistant reply", copiedRequest);
-  await click("Review suggestions");
-  await until(() =>
-    evaluate(
-      `${card}.querySelector('.exchange-status').textContent.includes("This is Glint's request")`,
-    ),
-  );
-  assert.equal(
-    await evaluate(
-      `${card}.querySelector('.exchange-step:not([hidden])').dataset.step`,
-    ),
-    "2",
-  );
-  assert.equal(
-    await evaluate(`${card}.querySelectorAll('.learning-proposal').length`),
-    0,
-  );
-  assert.deepEqual((await saved(bank.id)).learningSheet, sheet);
-  const request = await evaluate(
-    `JSON.parse(${card}.querySelector('[aria-label="Learning request to copy"]').value.split('SOURCE JSON:\\n')[1])`,
-  );
-  const envelope = {
-    version: 1,
-    requestId: request.requestId,
-    sourceRevision: request.sourceRevision,
-    sheetRevision: request.sheetRevision,
-  };
-  const response =
-    "Here are the suggestions for your three expressions.\n\n" +
-    request.existingEntries
-      .map(
-        (entry, index) =>
-          "```json\n" +
-          JSON.stringify({
-            ...envelope,
-            entries: [
-              {
-                entryId: entry.entryId,
-                expression: entry.expression,
-                occurrence: 0,
-                englishMeaning: [
-                  "What tasks are still unfinished",
-                  "Make a feature function correctly",
-                  "A small model that uses few resources",
-                ][index],
-                banglaMeaning: "",
-                example: "",
-                notes: "",
-              },
-            ],
-          }) +
-          "\n```",
-      )
-      .join("\n\nNext expression:\n\n") +
-    "\n\nReview these suggestions before saving them.";
-  await edit("Assistant reply", response);
-  await click("Review suggestions");
-  await until(() =>
-    evaluate(`${card}.querySelectorAll('.learning-proposal').length===3`),
-  );
-  assert.equal(
-    await evaluate(
-      `${card}.querySelector('.exchange-step:not([hidden])').dataset.step`,
-    ),
-    "3",
-  );
-  assert.equal(
-    await evaluate(
-      `${card}.querySelectorAll('.exchange-suggestions .learning-proposal').length`,
-    ),
-    3,
-  );
-  await capture("assistant-review", card);
-  assert.equal(
-    await evaluate(
-      `${card}.querySelectorAll('.learning-proposal input:checked').length`,
-    ),
-    0,
-  );
-  await evaluate(
-    `${card}.querySelectorAll('.learning-proposal input').forEach(input=>{input.checked=true;input.dispatchEvent(new Event('change'))})`,
-  );
-  await click("Add approved suggestions to sheet");
-  await until(() =>
-    evaluate(
-      `${card}.querySelector('[aria-label="English meaning 2"]').value==='Make a feature function correctly'`,
-    ),
-  );
-  assert.equal(
-    await evaluate(`${card}.querySelector('.learning-exchange').open`),
-    false,
-  );
-  assert.equal(
-    await evaluate("document.activeElement.textContent"),
-    "Save study sheet",
-  );
-  await click("Save study sheet");
-  await until(
-    async () =>
-      (await saved(bank.id)).learningSheet.entries[1].englishMeaning ===
-      "Make a feature function correctly",
-  );
-  const enriched = (await saved(bank.id)).learningSheet;
-  assert.deepEqual(
-    enriched.entries.map((entry) => entry.card.id),
-    sheet.entries.map((entry) => entry.card.id),
-  );
-  assert.equal(enriched.entries[1].notes, "Preserve this study edit");
-  assert.equal(enriched.entries[1].provenance.banglaMeaning.kind, "source");
-  await evaluate(`${card}.querySelector('.learning-exchange').open=false`);
   await tab("note");
   const extras = [
     {
@@ -415,6 +244,6 @@ export async function runEditorSmoke({
     ),
   );
   console.log(
-    "PASS: installed editor tabs, keyboard navigation, draft preservation, independent saves, combined sheet/review, copied-request error, approved multipart assistant import, canonical colour/search/archive filters and non-destructive colour purposes. Authored response; no inference.",
+    "PASS: installed editor tabs, keyboard navigation, draft preservation, save/discard, canonical colour/search/archive filters and non-destructive colour purposes.",
   );
 }

@@ -2,23 +2,12 @@
 import assert from "node:assert/strict";
 import { runEditorSmoke } from "./editor-smoke-checks.js";
 import { spawn, execFileSync } from "node:child_process";
-import {
-  mkdtemp,
-  mkdir,
-  writeFile,
-  readFile,
-  cp,
-  readdir,
-  unlink,
-} from "node:fs/promises";
-import { tmpdir, homedir } from "node:os";
-import { randomUUID } from "node:crypto";
+import { mkdtemp, mkdir, writeFile, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import net from "node:net";
 import { createServer } from "node:http";
 import { createServer as createTLS } from "node:https";
-if (process.argv.some(arg => arg.startsWith("--recall-assets=")))
-  throw new Error("Local AI controls are retired from the editor. Use standalone native evaluators; run --study-sheets --external for the supported learning workflow.");
 const work = await mkdtemp(join(tmpdir(), "glint-firefox-restoration-"));
 const children = [];
 const server = createServer((req, res) => {
@@ -217,68 +206,8 @@ async function firefox(extension) {
 }
 
 let zen;
-let recallRegistration;
 try {
-  const recallAssets = process.argv
-    .find((value) => value.startsWith("--recall-assets="))
-    ?.slice("--recall-assets=".length);
-  let extension = resolve("dist");
-  if (recallAssets) {
-    extension = join(work, "extension");
-    await cp(resolve("dist"), extension, { recursive: true });
-    const manifest = JSON.parse(
-      await readFile(join(extension, "manifest.json"), "utf8"),
-    );
-    // Native permission UI is tested separately; pregrant only in this fixture.
-    manifest.permissions.push("nativeMessaging");
-    manifest.optional_permissions = manifest.optional_permissions.filter(
-      (p) => p !== "nativeMessaging",
-    );
-    if (!manifest.optional_permissions.length)
-      delete manifest.optional_permissions;
-    await writeFile(join(extension, "manifest.json"), JSON.stringify(manifest));
-    const host = `com.glint.test_${randomUUID().replaceAll("-", "")}`;
-    for (const file of await readdir(extension))
-      if (file.endsWith(".js")) {
-        const path = join(extension, file);
-        await writeFile(
-          path,
-          (await readFile(path, "utf8")).replaceAll(
-            '"com.glint.recall"',
-            JSON.stringify(host),
-          ),
-        );
-      }
-    const support = join(work, "support");
-    execFileSync(
-      resolve("build/native/Glint for Mac.app/Contents/MacOS/GlintSetup"),
-      [
-        "--install-recall",
-        `--support-root=${support}`,
-        `--assets-root=${recallAssets}`,
-      ],
-      { stdio: ["ignore", "pipe", "pipe"] },
-    );
-    const hosts = join(
-      homedir(),
-      "Library/Application Support/Mozilla/NativeMessagingHosts",
-    );
-    await mkdir(hosts, { recursive: true });
-    const registration = join(hosts, `${host}.json`);
-    // Unique temporary test registration, never overwriting installed Glint.
-    await writeFile(
-      registration,
-      JSON.stringify({
-        name: host,
-        description: "Disposable Glint recall test",
-        type: "stdio",
-        path: join(support, "GlintRecall/glint-recall"),
-        allowed_extensions: ["persistent-highlighter@local"],
-      }),
-      { flag: "wx", mode: 0o600 },
-    );
-    recallRegistration = registration;
-  }
+  const extension = resolve("dist");
   zen = await firefox(extension);
   const control = (await zen.command("WebDriver:GetWindowHandle")).value;
   const source = (await zen.command("WebDriver:NewWindow", { type: "tab" }))
@@ -545,257 +474,6 @@ try {
   console.log(
     "PASS: installed Firefox Markdown/PDF source isolation, same-quote copies, same-name files, reload, PDF transparency and version 4 export.",
   );
-  if (recallAssets) {
-    const shortContext = process.argv.includes("--short-context");
-    const expressionLearning = process.argv.includes("--expression");
-    const passage = expressionLearning ? "a piece of cake" : shortContext
-      ? "needle or take a jab at"
-      : "The visitor pass is valid for seven days. It can be extended once, but an extension requires approval from the reception desk.";
-    const context = {
-      before: "For example, instead of:",
-      after:
-        "He was trying to provoke me with those comments.ওই মন্তব্যগুলো দিয়ে সে আমাকে উসকে দেওয়ার চেষ্টা করছিল।",
-      capturedAt: Date.now(),
-      method: "provider",
-      status: "complete",
-      truncated: [],
-    };
-    if (expressionLearning) context.after = "This task is very easy to do. এই কাজটি খুব সহজ।";
-    await switchTo(source);
-    await zen.evaluate(
-      `document.body.insertAdjacentHTML('beforeend', '<p>'+${JSON.stringify(passage)}+'</p>')`,
-    );
-    await switchTo(control);
-    const row = {
-      id: "zen-recall",
-      conversation: "chatgpt:conversation:firefox-files",
-      provider: "chatgpt",
-      scope: "conversation",
-      messageId: null,
-      anchor: {
-        exact: passage,
-        prefix: "",
-        suffix: "",
-        start: 0,
-        end: passage.length,
-      },
-      color: "green",
-      note: "Keep my note",
-      url: fileURL,
-      title: "English recall fixture",
-      createdAt: Date.now(),
-      ...(expressionLearning ? { context } : {}),
-    };
-    assert.equal(
-      (
-        await zen.send({
-          type: "save",
-          conversation: row.conversation,
-          annotation: row,
-        })
-      ).ok,
-      true,
-    );
-    const target = await zen.evaluate(
-      `(async()=> (await browser.tabs.query({})).find(t=>t.url===${JSON.stringify(fileURL)}).id)()`,
-    );
-    const uuid = await zen.evaluate("new URL(location.href).host");
-    await zen.command("WebDriver:Navigate", {
-      url: `moz-extension://${uuid}/sidebar.html?tab=${target}&edit=${row.id}`,
-    });
-    await until(() =>
-      zen.evaluate(
-        '!!document.querySelector(".local-recall") && !document.querySelector(".local-recall button").disabled',
-      ),
-    );
-    if (shortContext && !expressionLearning) {
-      const refused = await zen.send({
-        type: "recall-source",
-        conversation: row.conversation,
-        id: row.id,
-      });
-      assert.equal(refused.ok, false);
-      assert.match(refused.error, /saved English before\/after context/);
-      assert.equal(
-        (
-          await zen.send({
-            type: "update",
-            conversation: row.conversation,
-            id: row.id,
-            context,
-          })
-        ).ok,
-        true,
-      );
-      await zen.evaluate('document.querySelector(".saved-context").open=true');
-      await until(() =>
-        zen.evaluate(
-          'document.querySelector(".context-body").textContent.includes("He was trying to provoke me")',
-        ),
-      );
-    }
-    const button = (text) =>
-      `[...document.querySelectorAll(".local-recall button")].find(b=>b.textContent===${JSON.stringify(text)})`;
-    await zen.evaluate('document.querySelector(".local-recall").open=true');
-    await zen.evaluate(`${button("Enable local recall")}.click()`);
-    await until(() =>
-      zen.evaluate(
-        'document.querySelector(".local-recall .recall-status").textContent.startsWith("Ready.")',
-      ),
-    );
-    console.log("Firefox native recall enabled.");
-    if (expressionLearning) await zen.evaluate(`(()=>{const select=document.querySelector('[aria-label="Exercise"]');select.value='meaning';select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
-    const started = Date.now();
-    await zen.evaluate(`${button("Generate recall draft")}.click()`);
-    await until(async () => {
-      const state = await zen.evaluate('({ready: !document.querySelector(".recall-proposal").hidden, status: document.querySelector(".local-recall .recall-status").textContent})');
-      if (state.ready) return true;
-      const status = state.status;
-      if (!status.startsWith("Generating")) throw new Error(status);
-    }, 40000);
-    const durationMs = Date.now() - started;
-    assert.equal(
-      await zen.evaluate(
-        'document.querySelector(".review-field textarea").value',
-      ),
-      "",
-    );
-    if (!expressionLearning) assert.equal(
-      await zen.evaluate(
-        'document.querySelector(".recall-source-answer").textContent',
-      ),
-      passage,
-    );
-    const expectedAnswer = expressionLearning ? await zen.evaluate('document.querySelector(".recall-draft-answer").value') : passage;
-    if (expressionLearning) assert.match(await zen.evaluate('document.querySelector(".recall-expression-source").textContent'), /এই কাজটি/);
-    await zen.evaluate(`${button("Accept draft")}.click()`);
-    await until(() =>
-      zen.evaluate(
-        'document.querySelector(".local-recall .recall-status").textContent.startsWith("Accepted")',
-      ),
-    );
-    assert.equal(
-      await zen.evaluate(
-        'document.querySelector(".review-toggle input").checked',
-      ),
-      false,
-    );
-    await zen.evaluate('document.querySelector(".save-note").click()');
-    const saved = await until(async () => {
-      const r = await zen.evaluate(
-        `(async()=> (await browser.storage.local.get(${JSON.stringify("annotations:" + row.conversation)}))[${JSON.stringify("annotations:" + row.conversation)}].find(r=>r.id===${JSON.stringify(row.id)}))()`,
-      );
-      return r.review?.generated && r;
-    });
-    assert.equal(saved.anchor.exact, passage);
-    assert.equal(saved.note, "Keep my note");
-    assert.equal(saved.review.answer, expectedAnswer);
-    assert.equal(saved.review.enabled, false);
-    if (!expressionLearning) assert.match(saved.review.question, /\[blank\]/);
-    if (expressionLearning) {
-      assert.match(saved.review.generated.model, /expression-v1$/);
-      assert.equal(saved.context.after, context.after);
-      assert.match(saved.review.answer, /cake/);
-    }
-    if (shortContext && !expressionLearning) {
-      assert.match(saved.review.question, /He was trying to provoke me/);
-      assert.doesNotMatch(saved.review.question, /[\p{Script=Bengali}]/u);
-      assert.equal(saved.context.after, context.after);
-    }
-    await zen.evaluate(`${button("Disable local recall")}.click()`);
-    await until(() =>
-      zen.evaluate(
-        `${button("Enable local recall")}.textContent==='Enable local recall'`,
-      ),
-    );
-    await writeFile(
-      join(work, "recall-acceptance.json"),
-      JSON.stringify({ durationMs, saved }, null, 2),
-    );
-    console.log(
-      `PASS: installed Firefox real native model, source-exact preview, Accept/Save, preserved notes/anchors and review opt-in, disable (${durationMs} ms). Permission pregranted only in fixture.`,
-    );
-  }
-  if (process.argv.includes("--study-sheets")) {
-    const bankText = "What remains to be done?= আর কী কী করা বাকি?get a feature working=feature-টাকে কার্যকরভাবে চালু করাa lightweight model= কম resource ব্যবহার করা ছোট model";
-    const bank = { id: "study-sheet-smoke", conversation: "chatgpt:conversation:firefox-files", provider: "chatgpt", scope: "conversation", messageId: null, url: fileURL, title: "Study sheet fixture", note: "Preserved note", color: "green", createdAt: Date.now(), anchor: { exact: bankText, prefix: "", suffix: "", start: 0, end: bankText.length } };
-    assert.equal((await zen.send({type:"save",conversation:bank.conversation,annotation:bank})).ok,true);
-    const target = await zen.evaluate(`(async()=> (await browser.tabs.query({})).find(t=>t.url===${JSON.stringify(fileURL)}).id)()`);
-    const uuid = await zen.evaluate("new URL(location.href).host");
-    await zen.command("WebDriver:Navigate", { url: `moz-extension://${uuid}/sidebar.html?tab=${target}&edit=${bank.id}` });
-    await until(()=>zen.evaluate("!!document.querySelector('.learning-editor')"));
-    assert.equal(await zen.evaluate("document.querySelector('.learning-editor').closest('[role=tabpanel]').hidden"), true);
-    assert.equal(await zen.evaluate("document.querySelector('.review-editor').contains(document.querySelector('.learning-editor'))"), false);
-    await zen.evaluate("document.querySelector('[role=tab][data-section=english]').click()");
-    const studyClick = text => zen.evaluate(`[...document.querySelectorAll('.learning-editor button')].find(button=>button.textContent===${JSON.stringify(text)}).click()`);
-    await studyClick("Build study sheet");
-    await until(()=>zen.evaluate("document.querySelectorAll('.learning-entry').length===3"));
-    await zen.evaluate(`(()=>{const input=document.querySelector('[aria-label="Usage notes 2"]');input.value='Keep Firefox note';input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
-    await studyClick("Enable selected cards for review"); await studyClick("Save study sheet");
-    const bankKey = `annotations:${bank.conversation}`;
-    const savedBank = async()=> zen.evaluate(`(async()=> (await browser.storage.local.get(${JSON.stringify(bankKey)}))[${JSON.stringify(bankKey)}].find(row=>row.id===${JSON.stringify(bank.id)}))()`);
-    await until(async()=> (await savedBank()).learningSheet?.entries.length===3);
-    const sheet = (await savedBank()).learningSheet;
-    assert.equal(sheet.entries.every(entry=>entry.card.enabled),true);
-    await studyClick("Rebuild study sheet");
-    await until(()=>zen.evaluate("!![...document.querySelectorAll('button')].find(button=>button.textContent==='Apply approved changes')"));
-    await studyClick("Apply approved changes"); await studyClick("Save study sheet");
-    await until(async()=> (await savedBank()).learningSheet.updatedAt>sheet.updatedAt);
-    assert.equal((await savedBank()).learningSheet.entries[1].notes,"Keep Firefox note");
-    assert.deepEqual((await savedBank()).learningSheet.entries.map(entry=>entry.card.id),sheet.entries.map(entry=>entry.card.id));
-    assert.equal((await savedBank()).note,"Preserved note");
-    assert.match(await zen.evaluate("document.querySelector('.learning-summary-state').textContent"), /3 expressions/);
-    if (process.argv.includes("--external")) {
-      // Authored responses exercise the transport/editor, not AI teaching quality.
-      await zen.evaluate("document.querySelector('.learning-exchange').open=true");
-      await studyClick("Copy request");
-      await until(()=>zen.evaluate("document.querySelector('[aria-label=\"Learning request to copy\"]').value.includes('SOURCE JSON:')"));
-      await until(()=>zen.evaluate("document.querySelector('.exchange-step:not([hidden])').dataset.step==='2'||!document.querySelector('.exchange-request').nextElementSibling.hidden"));
-      if (await zen.evaluate("document.querySelector('.exchange-step:not([hidden])').dataset.step==='1'"))
-        await studyClick("I've copied the request");
-      const request = await zen.evaluate("JSON.parse(document.querySelector('[aria-label=\"Learning request to copy\"]').value.split('SOURCE JSON:\\n')[1])");
-      const response = JSON.stringify({version:1,requestId:request.requestId,sourceRevision:request.sourceRevision,sheetRevision:request.sheetRevision,
-        entries:request.existingEntries.map((entry,index)=>({entryId:entry.entryId,expression:entry.expression,occurrence:0,
-          englishMeaning:["What tasks are still unfinished","Make a feature function correctly","A small model that uses few computing resources"][index],
-          banglaMeaning:"",example:["What remains to be done before we leave?","I need to get a feature working before Friday.","We used a lightweight model for the app."][index],notes:""}))});
-      await zen.evaluate(`(()=>{const input=document.querySelector('[aria-label="Assistant reply"]');input.value=${JSON.stringify(response)};input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
-      const draftKey = `glint-editor-draft:${JSON.stringify([bank.conversation,bank.id])}`;
-      await until(()=>zen.evaluate(`(async()=> (await browser.storage.local.get(${JSON.stringify(draftKey)}))[${JSON.stringify(draftKey)}]?.learningExchange?.response===${JSON.stringify(response)})()`));
-      const sidebarURL = await zen.evaluate("location.href");
-      await zen.command("WebDriver:Navigate", {url:sidebarURL});
-      await until(()=>zen.evaluate("!!document.querySelector('.learning-exchange')"));
-      await zen.evaluate("(()=>{document.querySelector('[role=tab][data-section=english]').click();document.querySelector('.learning-exchange').open=true})()");
-      await until(()=>zen.evaluate(`document.querySelector('[aria-label="Assistant reply"]').value===${JSON.stringify(response)}`));
-      await studyClick("Review suggestions");
-      await until(()=>zen.evaluate("document.querySelectorAll('.learning-proposal').length===3"));
-      assert.equal(await zen.evaluate("document.querySelectorAll('.learning-proposal input:checked').length"),0);
-      await zen.evaluate("document.querySelectorAll('.learning-proposal input').forEach(input=>{input.checked=true;input.dispatchEvent(new Event('change'))})");
-      await studyClick("Add approved suggestions to sheet");
-      await until(()=>zen.evaluate("document.querySelector('[aria-label=\"English meaning 2\"]').value==='Make a feature function correctly'"));
-      await studyClick("Save study sheet");
-      await until(async()=> (await savedBank()).learningSheet.entries[1].englishMeaning==='Make a feature function correctly');
-      const enriched = (await savedBank()).learningSheet;
-      assert.deepEqual(enriched.entries.map(entry=>entry.card.id),sheet.entries.map(entry=>entry.card.id));
-      assert.equal(enriched.entries[1].notes,"Keep Firefox note");
-      assert.equal(enriched.entries.every(entry=>entry.card.enabled),true);
-      assert.equal(enriched.entries[1].provenance.englishMeaning.model,"External AI (unverified)");
-      assert.equal(enriched.entries[1].provenance.banglaMeaning.kind,"source");
-      assert.equal((await savedBank()).anchor.exact,bankText);
-      console.log("PASS: Firefox external request/response survives reopening, enriches all three cards with field approval and keeps source meanings, IDs and notes. Authored fixture; no hosted quality claim.");
-    }
-    await zen.evaluate("[...document.querySelectorAll('button')].find(button=>button.textContent==='Review').click()");
-    await until(()=>zen.evaluate("![...document.querySelectorAll('button')].find(button=>button.textContent==='Review up to 5 due highlights').disabled"));
-    await zen.evaluate("[...document.querySelectorAll('button')].find(button=>button.textContent==='Review up to 5 due highlights').click()");
-    await until(()=>zen.evaluate("!!document.querySelector('.recall-question')"));
-    assert.match(await zen.evaluate("document.querySelector('.recall-question').textContent"),/আর কী কী/);
-    await zen.evaluate("[...document.querySelectorAll('button')].find(button=>button.textContent==='Reveal passage and answer').click()");
-    await until(()=>zen.evaluate("document.querySelector('.review-session button').hidden"));
-    await zen.evaluate("[...document.querySelectorAll('button')].find(button=>button.textContent==='Remembered').click()");
-    await until(()=>zen.evaluate("document.querySelector('.recall-question').textContent.includes('feature-টাকে')"));
-    await zen.command("WebDriver:Navigate", { url: `moz-extension://${uuid}/transfer.html` });
-    assert.equal((await zen.send({type:'export'})).backup.version,6);
-    console.log("PASS: installed Firefox combined sheet, three cards, source/notes/IDs preserved on rebuild, independent review and format 6 export.");
-  }
   if (process.argv.includes("--editor")) {
     const target = await zen.evaluate(`(async()=> (await browser.tabs.create({url:${JSON.stringify(sourceURL)}})).id)()`);
     const uuid = await zen.evaluate("new URL(location.href).host");
@@ -803,13 +481,6 @@ try {
     await until(()=>zen.evaluate("!!document.querySelector('.highlight-filters')"));
     await runEditorSmoke({
       evaluate: zen.evaluate,
-      copyRequest: async (card) => {
-        const target = await zen.command("WebDriver:ExecuteScript", {
-          script: `return [...${card}.querySelectorAll('button')].find(button=>button.textContent==='Copy request');`,
-          args: [], sandbox: null,
-        });
-        await zen.command("WebDriver:ElementClick", { id: target.value["element-6066-11e4-a52e-4f735466cecf"] });
-      },
       row: { id:"editor-base", conversation:`web:${sourceURL}`, provider:"web", scope:"page", messageId:null, url:sourceURL, title:"Restoration fixture", note:"", color:"yellow", createdAt:Date.now(), anchor:{exact:"Hello world. A saved passage.",prefix:"",suffix:"",start:0,end:28} },
     });
   }
@@ -823,7 +494,6 @@ try {
     );
   throw error;
 } finally {
-  if (recallRegistration) await unlink(recallRegistration).catch(() => {});
   zen?.close();
   for (const child of children) child.kill();
   server.close();

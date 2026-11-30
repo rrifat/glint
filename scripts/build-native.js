@@ -63,22 +63,9 @@ const sdk = execFileSync("xcrun", ["--show-sdk-path"], {
 const hostArchitecture = process.arch === "arm64" ? "arm64" : "x86_64";
 for (const [name, inputs] of [
   ["glint-sync", ["native/GlintSync.swift"]],
-  ["glint-recall", ["native/RecallModels.swift", "native/ExpressionRecall.swift", "native/LanguageDiscovery.swift", "native/RecallHost.swift"]],
-  [
-    "GlintSetup",
-    [
-      "native/SetupCore.swift",
-      "native/RecallModels.swift",
-      "native/RecallSetup.swift",
-      "native/ModelManager.swift",
-      "native/GlintSetup.swift",
-    ],
-  ],
+  ["GlintSetup", ["native/SetupCore.swift", "native/GlintSetup.swift"]],
 ]) {
-  const targetFlags = [
-    ...flags,
-    ...(name === "glint-recall" ? ["-parse-as-library"] : []),
-  ];
+  const targetFlags = flags;
   const outputs = [];
   for (const arch of architectures) {
     const output = `build/native/${name}-${arch}`;
@@ -134,16 +121,6 @@ await replaceExecutable(
   "build/native/glint-sync",
   `${app}/Resources/glint-sync`,
 );
-await replaceExecutable(
-  "build/native/glint-recall",
-  `${app}/Resources/glint-recall`,
-);
-await copyFile(
-  "config/recall-model.json",
-  `${app}/Resources/recall-model.json`,
-);
-await copyFile("config/recall-task.json", `${app}/Resources/recall-task.json`);
-await copyFile("config/recall-models.json", `${app}/Resources/recall-models.json`);
 await copyFile("native/browsers.json", `${app}/Resources/browsers.json`);
 await writeFile(
   `${app}/Resources/release.json`,

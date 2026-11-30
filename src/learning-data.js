@@ -1,5 +1,43 @@
 import { validateReview, sourceRevision } from "./review-data.js";
-import { expressionPairs } from "./recall-expression.js";
+// Parses explicit English = Bangla pairs from a saved quotation.
+function expressionPairs(quote, limit = 1200, expressionLimit = 120, meaningLimit = 400, strict = false) {
+  if (typeof quote !== "string" || quote.length > limit) return [];
+  const markers = [...quote.matchAll(/=/g)],
+    starts = [];
+  for (const marker of markers) {
+    const left = quote.slice(starts.at(-1)?.equals + 1 || 0, marker.index);
+    const match = left.match(
+      /\p{Script=Latin}[\p{Script=Latin}\p{M}\p{N} \t’'!?.,()\-]*$/u,
+    );
+    if (!match) continue;
+    const expression = match[0].trim();
+    if (expression.length < 2 || expression.length > expressionLimit) {
+      if (strict) throw new Error("An expression exceeds the study sheet limit. Split the source; no entries were dropped.");
+      continue;
+    }
+    starts.push({
+      expression,
+      start: marker.index - match[0].length + match[0].indexOf(expression),
+      equals: marker.index,
+    });
+  }
+  return starts.flatMap((item, index) => {
+    const meaning = quote
+      .slice(item.equals + 1, starts[index + 1]?.start ?? quote.length)
+      .trim();
+    if (strict && /\p{Script=Bengali}/u.test(meaning) && meaning.length > meaningLimit) throw new Error("A meaning exceeds the study sheet limit. Split the source; no entries were dropped.");
+    return /\p{Script=Bengali}/u.test(meaning) && meaning.length <= meaningLimit
+      ? [
+          {
+            id: `${item.start}:${item.equals}`,
+            expression: item.expression,
+            meaning,
+          },
+        ]
+      : [];
+  });
+}
+
 export const LEARNING_BACKUP_KEY = "glint-before-learning-v1";
 export const learningFields = [
   "expression",

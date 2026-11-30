@@ -4,7 +4,6 @@ import { build } from "esbuild";
 import { JSDOM } from "jsdom";
 import { webcrypto, randomUUID } from "node:crypto";
 import { organisationChanges } from "../src/organisation-service.js";
-import { learningChanges } from "../src/learning-service.js";
 import { buildLearningSheet } from "../src/learning-data.js";
 
 const code = (
@@ -66,16 +65,12 @@ function fixture(initial) {
         if (message.type === "background-features")
           return {
             ok: true,
-            capabilities: { saveHighlight: 1, learningSheet: 1 },
+            capabilities: { saveHighlight: 1, review: 1 },
           };
         if (message.type === "organisation") {
           const result = await organisationChanges(storage, message);
           await storage.set(result.changes);
           return { ok: true, ...result };
-        }
-        if (message.type === "learning-sheet") {
-          await storage.set(await learningChanges(storage, message));
-          return { ok: true };
         }
         assert.fail(`Unexpected request ${message.type}`);
       },
@@ -137,18 +132,13 @@ const row = {
     truncated: [],
   },
 };
-test("editor tabs separate workflows and preserve source, notes, topics, review and independent sheet saving", async () => {
+test("editor tabs separate workflows and preserve source, notes, topics and review", async () => {
   const f = fixture(row);
   try {
     await settle();
-    const learning = f.card.node.querySelector(".learning-editor");
-    assert.equal(learning.closest("[role=tabpanel]").hidden, true);
-    assert.equal(
-      f.card.node.querySelector(".review-editor").contains(learning),
-      false,
-    );
+    assert.equal(f.card.node.querySelector(".learning-editor"), null);
     const panels = [...f.editor.querySelectorAll("[role=tabpanel]")];
-    assert.deepEqual(panels.map((panel) => panel.dataset.section), ["note", "topics", "review", "english"]);
+    assert.deepEqual(panels.map((panel) => panel.dataset.section), ["note", "topics", "review"]);
     assert.equal(panels.filter((panel) => !panel.hidden).length, 1);
     assert.equal(f.card.node.querySelector(".local-recall"), null);
     assert.equal(f.card.node.querySelector(".learning-ai"), null);
@@ -191,7 +181,6 @@ test("editor tabs separate workflows and preserve source, notes, topics, review 
     assert.deepEqual(saved.context, row.context);
     assert.equal(saved.learningSheet, undefined);
     assert.equal(f.data["glint-memberships-v1"][0].collectionId, "research");
-    assert.equal(learning.closest("[role=tabpanel]").hidden, true);
     assert.equal(
       f.messages.some((message) => message.type === "learning-sheet"),
       false,
@@ -200,11 +189,11 @@ test("editor tabs separate workflows and preserve source, notes, topics, review 
     f.close();
   }
 });
-test("switching English and note tabs preserves unsaved sheets and their independent save rules", async () => {
+test("saving notes, topics and review leaves an existing study sheet untouched", async () => {
   const initial = {
     ...row,
     id: "english",
-    anchor: { ...row.anchor, exact: "a piece of cake = an easy task" },
+    anchor: { ...row.anchor, exact: "a piece of cake = একটি সহজ কাজ" },
     review: {
       enabled: true,
       enabledAt: 1,
@@ -214,50 +203,24 @@ test("switching English and note tabs preserves unsaved sheets and their indepen
     },
   };
   initial.learningSheet = await buildLearningSheet(initial);
+  assert.equal(initial.learningSheet.entries.length, 1);
   const f = fixture(initial);
   try {
     await settle();
-    const learning = f.card.node.querySelector(".learning-editor"),
-      state = learning.querySelector(".learning-summary-state");
-    assert.equal(learning.closest("[role=tabpanel]").hidden, true);
-    assert.equal(state.textContent, "1 expression");
-    f.editor.querySelector('[role=tab][data-section="english"]').click();
-    f.edit("Usage notes 1", "Try this in conversation.");
-    f.editor.querySelector('[role=tab][data-section="note"]').click();
-    await settle();
-    assert.match(state.textContent, /1 expression · Unsaved/);
+    assert.equal(f.card.node.querySelector(".learning-editor"), null);
+    assert.equal(
+      f.editor.querySelector('[role=tab][data-section="english"]'),
+      null,
+    );
     f.edit("Highlight note", "New general note");
+    f.editor.querySelector('[role=tab][data-section="review"]').click();
+    f.edit("Recall answer", "Updated answer");
     f.card.node.querySelector(".save-note").click();
     await settle();
-    assert.equal(f.data[f.key][0].learningSheet.entries[0].notes, "");
-    assert.match(
-      f.card.node.textContent,
-      /Note, topics and review saved · Unsaved expression sheet/,
-    );
-    f.editor.querySelector('[role=tab][data-section="english"]').click();
-    const click = (text) =>
-      [...learning.querySelectorAll("button")]
-        .find((button) => button.textContent === text)
-        .click();
-    click("Save study sheet");
-    await settle();
-    assert.match(learning.textContent, /source or study sheet changed/);
-    assert.equal(
-      learning.querySelector('[aria-label="Usage notes 1"]').value,
-      "Try this in conversation.",
-    );
-    click("Rebuild study sheet");
-    await settle();
-    click("Apply approved changes");
-    click("Save study sheet");
-    await settle();
-    assert.equal(
-      f.data[f.key][0].learningSheet.entries[0].notes,
-      "Try this in conversation.",
-    );
-    assert.equal(f.data[f.key][0].note, "New general note");
-    assert.equal(f.data[f.key][0].review.question, "Existing general question");
-    assert.equal(state.textContent, "1 expression");
+    const saved = f.data[f.key][0];
+    assert.equal(saved.note, "New general note");
+    assert.equal(saved.review.answer, "Updated answer");
+    assert.deepEqual(saved.learningSheet, initial.learningSheet);
   } finally {
     f.close();
   }

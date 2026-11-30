@@ -1597,11 +1597,6 @@ try {
       console.log('PASS: installed shared search card deletion and confirmed bulk deletion refresh results and preserve other records.');
       if (process.argv.includes("--editor")) await runEditorSmoke({
         evaluate: (expression) => evaluate(sidebar, expression),
-        copyRequest: async (card) => {
-          const point = await evaluate(sidebar, `(()=>{const button=[...${card}.querySelectorAll('button')].find(button=>button.textContent==='Copy request');button.scrollIntoView({block:'center'});const rect=button.getBoundingClientRect();return {x:rect.x+rect.width/2,y:rect.y+rect.height/2}})()`);
-          for (const type of ["mousePressed", "mouseReleased"])
-            await command("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 }, sidebar);
-        },
         row: { ...reviewRow, review: undefined, color: "yellow", createdAt: Date.now() },
         capture: async (name, card) => {
           for (const theme of ["light", "dark"]) for (const width of [380, 240]) {

@@ -102,15 +102,12 @@ export function makeCard(
             noteStatus.textContent =
               drafts.has(draftKey) ||
               collectionPicker?.dirty() ||
-              reviewEditor?.commonChanged()
+              reviewEditor?.changed()
                 ? "Unsaved highlight changes"
-                : reviewEditor?.changed()
-                  ? "Unsaved study sheet changes"
-                  : unsaved === false
-                    ? "Saved"
-                    : "Unsaved";
+                : unsaved === false
+                  ? "Saved"
+                  : "Unsaved";
         },
-        { jump },
       );
     }
     if (current && legacySource(annotation) && sourceLink) {
@@ -354,9 +351,7 @@ export function makeCard(
             void writeDraft(annotation, "note", undefined).catch((error) => {
               noteStatus.textContent = `Saved, but the temporary draft could not be cleared: ${error.message}`;
             });
-            noteStatus.textContent = reviewEditor?.changed()
-              ? "Note, topics and review saved · Unsaved expression sheet"
-              : "Saved";
+            noteStatus.textContent = "Saved";
           } else if (!ok) noteStatus.textContent = "Not saved — try again";
           saveNote.disabled = false;
         },
@@ -393,17 +388,12 @@ export function makeCard(
         content: [collectionPicker.node],
       });
     if (reviewEditor)
-      sections.push(
-        { key: "review", label: "Review", content: [reviewEditor.node] },
-        {
-          key: "english",
-          label: "Learn English",
-          content: [reviewEditor.learningNode],
-        },
-      );
-    const workspace = makeEditorTabs(sections, (key) => {
-      footer.hidden = key === "english";
-    });
+      sections.push({
+        key: "review",
+        label: "Review",
+        content: [reviewEditor.node],
+      });
+    const workspace = makeEditorTabs(sections);
     editor.append(workspace.node, footer, noteStatus);
     if (organisationSaved)
       footer.append(
@@ -574,9 +564,6 @@ export function makeCard(
       editor.open = true;
       editor.dispatchEvent(new Event("toggle"));
     });
-  editor.addEventListener("toggle", () => {
-    if (!editor.open) reviewEditor?.cancelGeneration();
-  });
   return {
     node: article,
     update,

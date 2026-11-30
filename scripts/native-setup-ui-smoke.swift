@@ -41,11 +41,8 @@ struct SetupUISmoke {
         switch stage {
         case 0:
             require(delegate.window.isVisible, "Main setup window did not open")
-            require(
-                delegate.manageButton != nil && delegate.manageButton.window === delegate.window,
-                "Manage models button missing from main window")
-            require(delegate.manageButton.isEnabled, "Model manager unavailable")
-            // Capture the normal main window, rather than just the manager.
+            require(delegate.button.isEnabled, "Browser setup unavailable")
+            // Capture the main window for visual inspection.
             if let view = delegate.window.contentView,
                 let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)
             {
@@ -66,51 +63,18 @@ struct SetupUISmoke {
             }
             delegate.button.performClick(nil)
             require(
-                delegate.working && !delegate.manageButton.isEnabled,
+                delegate.working && !delegate.button.isEnabled,
                 "Browser setup failed to enter busy state")
-        case 1:
+        default:
             require(
                 delegate.status.stringValue.hasPrefix("Setup could not finish:"),
                 "Browser setup failure not shown")
-            require(
-                delegate.manageButton.isEnabled && delegate.recallButton.isEnabled,
-                "Browser setup failed to restore controls")
-            delegate.recallButton.performClick(nil)
-            require(
-                delegate.working && !delegate.manageButton.isEnabled,
-                "Recall setup failed to enter busy state")
-        case 2:
-            require(
-                delegate.status.stringValue.hasPrefix("Recall setup could not finish:"),
-                "Recall failure not shown")
-            require(
-                delegate.button.isEnabled && delegate.manageButton.isEnabled,
-                "Recall setup failed to restore controls")
-            delegate.manageButton.performClick(nil)
-            require(
-                delegate.manager?.window.isVisible == true,
-                "Manage models button did not open manager")
-            delegate.manager!.perform { "Verified UI completion" }
-            require(
-                delegate.working && !delegate.button.isEnabled && !delegate.recallButton.isEnabled
-                    && !delegate.manageButton.isEnabled, "Manager failed to disable setup controls")
-        default:
-            require(
-                delegate.manager!.status.stringValue == "Verified UI completion",
-                "Manager completion missing")
-            require(
-                delegate.button.isEnabled && delegate.recallButton.isEnabled
-                    && delegate.manageButton.isEnabled, "Manager failed to restore setup controls")
-            delegate.manager!.window.close()
-            delegate.manageButton.performClick(nil)
-            require(delegate.manager!.window.isVisible, "Manager failed to reopen")
+            require(delegate.button.isEnabled, "Browser setup failed to restore controls")
             require(
                 (try? String(contentsOf: root, encoding: .utf8)) == "Reject setup writes",
                 "Preflight touched support root")
             try? FileManager.default.removeItem(at: root)
-            print(
-                "PASS: main window, browser/recall setup failure recovery, model manager busy/completion and reopen"
-            )
+            print("PASS: main window and browser setup failure recovery")
             NSApp.terminate(nil)
             return
         }
