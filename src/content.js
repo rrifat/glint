@@ -8,6 +8,10 @@ import { createSelectionToolbox } from "./selection-toolbox.js";
 const recoveryDocument = crypto.randomUUID();
 const recoveryStatuses = new Map();
 import { keyFor, loadConversation, highlightsChanged } from "./storage.js";
+import {
+  IDENTITY_SCHEMA_KEY,
+  IDENTITY_SCHEMA_VERSION,
+} from "./identity-migration.js";
 import { isColor } from "./colors.js";
 
 let adapter = adapterFor();
@@ -62,17 +66,28 @@ const state = {
 };
 const engine = createRestoreEngine(state);
 
-const toolbox = createSelectionToolbox({
-  onSave: (color) => void save(color),
-  onRemove: () => void editHighlights("delete"),
-  onOrganise: (id) => void organiseHighlight(id),
-  onError: (error) => reportError(error),
-  onRequestDismiss: () => dismissPalette(),
-});
-const host = toolbox.host;
+// Built on first use (a selection starting, a press on a highlighted page, a
+// message to show), so pages where nothing is selected carry no toolbox DOM
+// and make no colour reads.
+let toolbox = null,
+  toolboxDestroyed = false;
+function ensureToolbox() {
+  if (!toolbox && !toolboxDestroyed)
+    toolbox = createSelectionToolbox({
+      onSave: (color) => void save(color),
+      onRemove: () => void editHighlights("delete"),
+      onOrganise: (id) => void organiseHighlight(id),
+      onError: (error) => reportError(error),
+      onRequestDismiss: () => dismissPalette(),
+    });
+  return toolbox;
+}
+const inToolbox = (node) => !!toolbox && toolbox.host.contains(node);
+const fromToolbox = (event) =>
+  !!toolbox && event.composedPath().includes(toolbox.host);
 
 function notify(message, persistent = false) {
-  toolbox.notify(message, persistent);
+  ensureToolbox()?.notify(message, persistent);
 }
 function pageUnchanged() {
   return adapter.identity() === conversation;
@@ -111,7 +126,8 @@ function reportError(error) {
       "Glint was reloaded. Refresh this page to highlight again. Save any unfinished message first.",
       true,
     );
-    toolbox.destroy();
+    toolbox?.destroy();
+    toolboxDestroyed = true;
     for (const remove of pageListeners.splice(0)) remove();
   } else if (extensionActive) notify(error.message || String(error));
 }
@@ -212,7 +228,7 @@ async function editHighlights(type, color) {
 }
 function showToolbox(rect) {
   paletteConversation = conversation;
-  toolbox.show({
+  ensureToolbox()?.show({
     rect,
     editing: editingIds
       .map((id) => annotations.find((a) => a.id === id))
@@ -235,7 +251,7 @@ function capture() {
     element?.closest(
       'input,textarea,[contenteditable]:not([contenteditable="false"])',
     ) ||
-    host.contains(element)
+    inToolbox(element)
   ) {
     dismissPalette();
     return;
@@ -253,7 +269,7 @@ function capture() {
   showToolbox(range.getBoundingClientRect());
 }
 listen(document, "mouseup", (event) => {
-  if (event.composedPath().includes(host)) return;
+  if (fromToolbox(event)) return;
   capture();
   if (!getSelection()?.isCollapsed) return;
   // Hit-test range rectangles without inserting wrappers into the page.
@@ -277,7 +293,7 @@ listen(document, "mouseup", (event) => {
     showToolbox({ left: event.clientX, bottom: event.clientY });
 });
 function dismissPalette() {
-  toolbox.hide();
+  toolbox?.hide();
   selected = null;
   selectedText = null;
   selectedScope = null;
@@ -286,13 +302,13 @@ function dismissPalette() {
 }
 listen(document, "keyup", (event) => {
   if (event.key === "Escape") dismissPalette();
-  else if (!event.composedPath().includes(host) && event.shiftKey) capture();
+  else if (!fromToolbox(event) && event.shiftKey) capture();
 });
 listen(
   document,
   "scroll",
   (event) => {
-    if (!event.composedPath().includes(host)) dismissPalette();
+    if (!fromToolbox(event)) dismissPalette();
   },
   true,
 );
@@ -372,6 +388,30 @@ async function save(color = "yellow") {
     reportError(error);
   }
 }
+// Reads this page's highlights directly. The background is only asked (and so
+// only woken) when it has work: a stored URL/title to refresh, or the one-time
+// identity migration still to run.
+async function loadRows(identity) {
+  const key = keyFor(identity);
+  let data;
+  try {
+    data = await browser.storage.local.get([key, IDENTITY_SCHEMA_KEY]);
+  } catch {
+    data = null;
+  }
+  const rows = data?.[key] || [];
+  if (
+    data &&
+    (data[IDENTITY_SCHEMA_KEY] || 0) >= IDENTITY_SCHEMA_VERSION &&
+    rows.every(
+      (row) =>
+        row.url === location.href &&
+        (!document.title || row.title === document.title),
+    )
+  )
+    return rows;
+  return loadConversation(identity, location.href, document.title);
+}
 async function reload() {
   if (!extensionActive) return;
   const token = ++generation;
@@ -382,7 +422,7 @@ async function reload() {
     clearAnnotationState();
     engine.register();
   }
-  const rows = await loadConversation(identity, location.href, document.title);
+  const rows = await loadRows(identity);
   if (token !== generation || next.identity() !== identity) return;
   adapter = next;
   conversation = identity;
@@ -402,11 +442,17 @@ async function reload() {
   engine.restoreWithoutIdentity();
   engine.restoreSources();
   engine.register();
+  // Pages without highlights are not watched at all; saving the first one, or
+  // receiving one through sync, reloads and starts watching.
+  setObserving(annotations.length > 0);
 }
+const sameRanges = (before) =>
+  before.size === ranges.size &&
+  [...before].every(([id, range]) => ranges.get(id) === range);
 observer = new MutationObserver((records) => {
   if (!extensionActive) return;
   for (const record of records) {
-    if (record.target === host || host.contains(record.target)) continue;
+    if (inToolbox(record.target)) continue;
     dirty.add(adapter.root(record.target));
     for (const node of record.addedNodes)
       if (node.nodeType === 1) {
@@ -430,6 +476,8 @@ observer = new MutationObserver((records) => {
         void reload().catch(reportError);
         return;
       }
+      const before = new Map(ranges),
+        previews = engine.previewRoots().length;
       for (const a of annotations)
         if (!engine.validRange(ranges.get(a.id), a.anchor.exact))
           ranges.delete(a.id);
@@ -444,13 +492,15 @@ observer = new MutationObserver((records) => {
       engine.restoreWithoutIdentity();
       engine.restoreSources();
       dirty.clear();
-      engine.register();
+      // Redraw only when a highlight appeared, moved or disappeared.
+      if (!sameRanges(before) || engine.previewRoots().length !== previews)
+        engine.register();
     } catch (error) {
       reportError(error);
     }
   }, 150);
 });
-observer.observe(document.body, {
+const observeOptions = {
   childList: true,
   subtree: true,
   characterData: true,
@@ -465,16 +515,28 @@ observer.observe(document.body, {
     "aria-hidden",
     "id",
   ],
-});
+};
+let observing = false;
+function setObserving(on) {
+  if (on === observing || !extensionActive) return;
+  observing = on;
+  if (on) observer.observe(document.body, observeOptions);
+  else {
+    observer.disconnect();
+    clearTimeout(timer);
+    timer = null;
+    dirty.clear();
+  }
+}
 browser.storage.onChanged.addListener((changes, area) => {
   if (!extensionActive || area !== "local") return;
   const own = changes[keyFor(conversation)];
   if (own && highlightsChanged(own)) void reload().catch(reportError);
   // Names refresh even while hidden, so the next toolbox shows them at once.
-  if (changes[COLOUR_LABELS_KEY]) void toolbox.refreshSavedColors();
+  if (changes[COLOUR_LABELS_KEY]) void toolbox?.refreshSavedColors();
   else if (
     (changes[SAVED_COLORS_KEY] || changes[PINNED_COLORS_KEY]) &&
-    toolbox.isVisible()
+    toolbox?.isVisible()
   )
     void toolbox.refreshSavedColors();
 });
@@ -609,6 +671,13 @@ onMessage((msg) => {
     });
   const handler = messageHandlers[msg.type];
   return handler ? handler(msg) : undefined;
+});
+// Warm the toolbox up before it is needed, so its colours are already loaded.
+listen(document, "selectionchange", () => {
+  if (!toolbox && !getSelection()?.isCollapsed) ensureToolbox();
+});
+listen(document, "mousedown", () => {
+  if (!toolbox && annotations.length) ensureToolbox();
 });
 listen(window, "popstate", () => void reload().catch(reportError));
 void reload().catch(reportError);

@@ -101,7 +101,10 @@ async function fixture(
     w,
     rows,
     messages,
-    ui,
+    // The toolbox is built on first use, so look it up when a test needs it.
+    get ui() {
+      return ui;
+    },
     select,
     settle,
     reload: () => listener({ type: "navigate" }),

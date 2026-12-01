@@ -99,6 +99,8 @@ export function createRestoreEngine(state, environment = {}) {
   }
   function register() {
     if (!state.extensionActive || !state.supported) return;
+    // Nothing to draw and nothing drawn: leave the page untouched.
+    if (!state.annotations.length && !registered.size) return;
     const previews = previewRoots();
     const groups = new Map(COLORS.map((color) => [highlightName(color), []]));
     const customColors = new Set();
@@ -173,6 +175,8 @@ export function createRestoreEngine(state, environment = {}) {
     for (const a of candidates) {
       if (a.recovery || a.scope === "document" || legacySource(a)) continue;
       if (a.scope !== "message" && root !== doc.body) continue;
+      // A highlight still drawn on the same unchanged text needs no search.
+      if (validRange(state.ranges.get(a.id), a.anchor.exact)) continue;
       let range;
       if (a.scope === "message")
         range = resolveAnchor(root, a.anchor, state.adapter.previewSelector);
