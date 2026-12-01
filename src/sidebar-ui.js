@@ -1,6 +1,7 @@
 import { readDraft, writeDraft } from "./editor-drafts.js";
 import { makeReviewEditor } from "./review-ui.js";
-import { makeCollectionPicker } from "./collection-picker.js";
+import { browser } from "./browser.js";
+import { requireBackgroundFeature } from "./background-features.js";
 import { COLORS, colorValue } from "./colors.js";
 import { loadSavedColors, deleteSavedColor } from "./saved-colors.js";
 import { legacySource } from "./sources.js";
@@ -31,6 +32,21 @@ export function website(url) {
   } catch {
     return "Saved pages";
   }
+}
+// Saves the note and review question together. Topic memberships, from
+// earlier Glint versions, are left exactly as stored.
+async function saveHighlight(annotation, note, review) {
+  await requireBackgroundFeature("saveHighlight");
+  const result = await browser.runtime.sendMessage({
+    type: "organisation",
+    action: "save-highlight",
+    conversation: annotation.conversation,
+    highlightId: annotation.id,
+    note,
+    ...(review === undefined ? {} : { review }),
+  });
+  if (!result?.ok)
+    throw new Error(result?.error || "Could not save this highlight.");
 }
 export function makeCard(
   initial,
@@ -74,15 +90,12 @@ export function makeCard(
     note,
     saveNote,
     noteStatus,
-    collectionPicker,
     reviewEditor;
   editor.addEventListener("toggle", () => {
     if (!editor.open) {
       if (
         note &&
-        (drafts.has(draftKey) ||
-          collectionPicker?.dirty() ||
-          reviewEditor?.changed())
+        (drafts.has(draftKey) || reviewEditor?.changed())
       ) {
         editor.open = true;
         noteStatus.textContent =
@@ -92,17 +105,12 @@ export function makeCard(
     }
     if (select) return;
     if (organisationSaved) {
-      collectionPicker = makeCollectionPicker(annotation, () => {
-        if (noteStatus) noteStatus.textContent = "Unsaved";
-      });
       reviewEditor = makeReviewEditor(
         annotation,
         (unsaved) => {
           if (noteStatus)
             noteStatus.textContent =
-              drafts.has(draftKey) ||
-              collectionPicker?.dirty() ||
-              reviewEditor?.changed()
+              drafts.has(draftKey) || reviewEditor?.changed()
                 ? "Unsaved highlight changes"
                 : unsaved === false
                   ? "Saved"
@@ -334,9 +342,9 @@ export function makeCard(
           saveNote.disabled = true;
           let ok;
           try {
-            if (collectionPicker) {
+            if (reviewEditor) {
               const review = reviewEditor.value();
-              await collectionPicker.save(value, review);
+              await saveHighlight(annotation, value, review);
               reviewEditor.saved(review);
               await organisationSaved();
               ok = true;
@@ -357,12 +365,6 @@ export function makeCard(
         },
       },
     });
-    if (collectionPicker) {
-      saveNote.disabled = true;
-      void collectionPicker.ready.then(() => {
-        saveNote.disabled = false;
-      });
-    }
     note.addEventListener("input", () => {
       drafts.set(draftKey, note.value);
       void writeDraft(annotation, "note", note.value).catch((error) => {
@@ -381,12 +383,6 @@ export function makeCard(
         content: [...(sourceChoice ? [sourceChoice] : []), controls, noteLabel],
       },
     ];
-    if (collectionPicker)
-      sections.push({
-        key: "topics",
-        label: "Topics",
-        content: [collectionPicker.node],
-      });
     if (reviewEditor)
       sections.push({
         key: "review",
@@ -407,7 +403,6 @@ export function makeCard(
                 noteStatus.textContent = error.message;
               });
               note.value = annotation.note || "";
-              collectionPicker.reset();
               reviewEditor.reset();
               noteStatus.textContent = "Changes discarded";
               editor.open = false;
@@ -494,7 +489,8 @@ export function makeCard(
   if (selection) article.append(selection.checkbox(initial));
   const origin = element("p", { className: "card-source muted" });
   if (showSource) article.append(origin);
-  article.append(quote, sourceStatus, recoveryStatus, context, editor);
+  const colourName = element("p", { className: "card-colour-name" });
+  article.append(colourName, quote, sourceStatus, recoveryStatus, context, editor);
   if (organisationSaved) article.append(archive);
   function update(next) {
     reviewEditor?.update(next);
@@ -529,6 +525,9 @@ export function makeCard(
             ? "Linked copy · unresolved: ambiguous match"
             : "Linked copy · unresolved: passage not found in loaded text";
     article.style.setProperty("--accent", colorValue(next.color));
+    const name = colourLabels()[colorValue(next.color)] || "";
+    colourName.hidden = !name;
+    colourName.textContent = name;
     quote.textContent = next.anchor.exact;
     quote.title = current ? "Go to passage" : "Open saved page";
     label.textContent =

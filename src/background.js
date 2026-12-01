@@ -14,7 +14,12 @@ import {
   removeHighlightMemberships,
 } from "./organisation-service.js";
 import { keyFor, readConversation, LIBRARY_KEY, summarize } from "./storage.js";
-import { isColor } from "./colors.js";
+import { isColor, colorValue } from "./colors.js";
+import {
+  COLOUR_LABELS_KEY,
+  normaliseColourLabels,
+  clipLabel,
+} from "./colour-filter.js";
 import { browser, onMessage } from "./browser.js";
 import { createBackup, importChanges, validateBackup } from "./transfer.js";
 import { adapterFor, stableConversationIdentity } from "./adapters.js";
@@ -198,6 +203,7 @@ onMessage((msg, sender) => {
       "context-confirm",
       "saved-colors",
       "delete-saved-color",
+      "colour-labels",
       "update",
       "delete",
       "load",
@@ -260,6 +266,31 @@ onMessage((msg, sender) => {
         [SAVED_COLORS_KEY]: colors.filter((saved) => saved !== color),
       });
       return;
+    }
+    if (msg.type === "colour-labels") {
+      // Partial update: { colour: name }, where an empty name clears it.
+      if (
+        !msg.labels ||
+        typeof msg.labels !== "object" ||
+        Array.isArray(msg.labels) ||
+        Object.entries(msg.labels).some(
+          ([colour, label]) => !isColor(colour) || typeof label !== "string",
+        )
+      )
+        throw new Error("Invalid colour name.");
+      const labels = normaliseColourLabels(
+        (await browser.storage.local.get(COLOUR_LABELS_KEY))[COLOUR_LABELS_KEY],
+      );
+      for (const [colour, label] of Object.entries(msg.labels)) {
+        if (clipLabel(label)) labels[colorValue(colour)] = clipLabel(label);
+        else delete labels[colorValue(colour)];
+      }
+      if (Object.keys(labels).length > 128)
+        throw new Error(
+          "Up to 128 colours can have names. Clear an unused name first.",
+        );
+      await sync.commit({ [COLOUR_LABELS_KEY]: labels });
+      return { labels };
     }
     if (msg.type === "saved-colors") {
       const colors = await readSavedColors(browser.storage.local);
@@ -342,6 +373,7 @@ onMessage((msg, sender) => {
               COLLECTIONS_KEY,
               MEMBERSHIPS_KEY,
               REVIEW_EVENTS_KEY,
+              COLOUR_LABELS_KEY,
             ]),
           );
         return { backup: createBackup(data) };
@@ -360,6 +392,7 @@ onMessage((msg, sender) => {
         skipped: merge.skipped,
         collectionsAdded: merge.collectionsAdded,
         membershipsAdded: merge.membershipsAdded,
+        labelsAdded: merge.labelsAdded,
       };
     }
     if (msg.type === "library") {
@@ -449,6 +482,7 @@ onMessage((msg, sender) => {
         "source-link-confirm",
         "delete-saved-color",
         "saved-colors",
+        "colour-labels",
       ].includes(msg.type)
     )
       void sync.run();

@@ -37,7 +37,17 @@ function fixture(initial) {
         deleted: false,
       },
     ],
-    "glint-memberships-v1": [],
+    // An earlier Glint version put this highlight in a topic.
+    "glint-memberships-v1": [
+      {
+        id: "membership",
+        conversation: initial.conversation,
+        highlightId: initial.id,
+        collectionId: "research",
+        active: true,
+        updatedAt: 1,
+      },
+    ],
   };
   const messages = [],
     jumps = [];
@@ -65,7 +75,7 @@ function fixture(initial) {
         if (message.type === "background-features")
           return {
             ok: true,
-            capabilities: { saveHighlight: 1, review: 1 },
+            capabilities: { saveHighlight: 2, review: 1 },
           };
         if (message.type === "organisation") {
           const result = await organisationChanges(storage, message);
@@ -132,13 +142,13 @@ const row = {
     truncated: [],
   },
 };
-test("editor tabs separate workflows and preserve source, notes, topics and review", async () => {
+test("editor tabs separate workflows and preserve source, notes, review and earlier topic memberships", async () => {
   const f = fixture(row);
   try {
     await settle();
     assert.equal(f.card.node.querySelector(".learning-editor"), null);
     const panels = [...f.editor.querySelectorAll("[role=tabpanel]")];
-    assert.deepEqual(panels.map((panel) => panel.dataset.section), ["note", "topics", "review"]);
+    assert.deepEqual(panels.map((panel) => panel.dataset.section), ["note", "review"]);
     assert.equal(panels.filter((panel) => !panel.hidden).length, 1);
     assert.equal(f.card.node.querySelector(".local-recall"), null);
     assert.equal(f.card.node.querySelector(".learning-ai"), null);
@@ -157,15 +167,13 @@ test("editor tabs separate workflows and preserve source, notes, topics and revi
     assert.equal(f.editor.querySelector('[role=tabpanel][data-section="review"]').hidden, false);
     assert.equal(f.card.node.querySelector('[aria-label="Highlight note"]').value, "Use this when designing import recovery.");
     reviewTab.dispatchEvent(new f.w.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
-    assert.equal(f.w.document.activeElement.dataset.section, "topics");
-    assert.equal(f.editor.querySelector('[role=tabpanel][data-section="topics"]').hidden, false);
-    assert.equal(f.editor.querySelector('[role=tab][aria-selected="true"]').dataset.section, "topics");
+    assert.equal(f.w.document.activeElement.dataset.section, "note");
+    assert.equal(f.editor.querySelector('[role=tabpanel][data-section="note"]').hidden, false);
+    assert.equal(f.editor.querySelector('[role=tab][aria-selected="true"]').dataset.section, "note");
+    assert.doesNotMatch(f.editor.textContent, /Topic/);
     reviewTab.click();
     f.edit("Recall question", "What does rollback do?");
     f.edit("Recall answer", "It cancels pending changes together.");
-    const topic = f.card.node.querySelector(".collection-options input");
-    topic.checked = true;
-    topic.dispatchEvent(new f.w.Event("change"));
     const enabled = f.card.node.querySelector(
       ".review-editor > .review-toggle input",
     );
@@ -180,7 +188,16 @@ test("editor tabs separate workflows and preserve source, notes, topics and revi
     assert.deepEqual(saved.anchor, row.anchor);
     assert.deepEqual(saved.context, row.context);
     assert.equal(saved.learningSheet, undefined);
-    assert.equal(f.data["glint-memberships-v1"][0].collectionId, "research");
+    assert.deepEqual(f.data["glint-memberships-v1"], [
+      {
+        id: "membership",
+        conversation: row.conversation,
+        highlightId: row.id,
+        collectionId: "research",
+        active: true,
+        updatedAt: 1,
+      },
+    ]);
     assert.equal(
       f.messages.some((message) => message.type === "learning-sheet"),
       false,
@@ -189,7 +206,7 @@ test("editor tabs separate workflows and preserve source, notes, topics and revi
     f.close();
   }
 });
-test("saving notes, topics and review leaves an existing study sheet untouched", async () => {
+test("saving notes and review leaves an existing study sheet untouched", async () => {
   const initial = {
     ...row,
     id: "english",

@@ -39,7 +39,7 @@ export async function runEditorSmoke({
       `(async()=>((await (globalThis.browser??globalThis.chrome).storage.local.get(${JSON.stringify(`annotations:${row.conversation}`)}))[${JSON.stringify(`annotations:${row.conversation}`)}]||[]).find(row=>row.id===${JSON.stringify(id)}))()`,
     );
   await evaluate(
-    "(()=>{[...document.querySelectorAll('.view-navigation button')].find(button=>button.textContent==='Sources').click();document.querySelector('.search-clear').click()})()",
+    "(()=>{[...document.querySelectorAll('.view-navigation button')].find(button=>button.textContent==='Sources').click();document.querySelector('.search-clear').click();const colour=document.querySelector('.clear-colour-filter');if(!colour.hidden)colour.click();const archive=document.querySelector('[aria-label=\"Archive filter\"]');archive.value='active';archive.dispatchEvent(new Event('change'))})()",
   );
   const bankText =
     "What remains to be done? = আর কী কী করা বাকি?\nget a feature working = feature-টাকে কার্যকরভাবে চালু করা\na lightweight model = কম resource ব্যবহার করা ছোট model";
@@ -73,7 +73,7 @@ export async function runEditorSmoke({
   await until(() => evaluate(`!!${card}`));
   await evaluate(`${card}.querySelector('.editor').open=true`);
   await until(() =>
-    evaluate(`${card}.querySelectorAll('[role=tab]').length===3`),
+    evaluate(`${card}.querySelectorAll('[role=tab]').length===2`),
   );
   assert.equal(
     await evaluate(
@@ -95,15 +95,6 @@ export async function runEditorSmoke({
   );
   await capture("note", card);
   await edit("Highlight note", "Keep my unsaved note across tabs");
-  await tab("topics");
-  await edit("New topic name", "Useful browsing");
-  await click("Create topic");
-  await until(() =>
-    evaluate(
-      `${card}.querySelector('.collection-options input:checked')!==null`,
-    ),
-  );
-  await capture("topics", card);
   await tab("review");
   await edit("Recall question", "What should I keep from this passage?");
   await edit("Recall answer", "My own useful takeaway.");
@@ -113,7 +104,7 @@ export async function runEditorSmoke({
   );
   assert.equal(
     await evaluate("document.activeElement.dataset.section"),
-    "topics",
+    "note",
   );
   await tab("note");
   assert.equal(
@@ -219,23 +210,34 @@ export async function runEditorSmoke({
   const beforeLabels = await evaluate(
     `(async()=> (await (globalThis.browser??globalThis.chrome).storage.local.get(${JSON.stringify(`annotations:${row.conversation}`)}))[${JSON.stringify(`annotations:${row.conversation}`)}])()`,
   );
-  await evaluate("document.querySelector('.colour-labels').open=true");
+  // Name green from the Colours view; the name then labels every view.
+  await evaluate(
+    "[...document.querySelectorAll('.view-navigation button')].find(button=>button.textContent==='Colours').click()",
+  );
   await until(() =>
-    evaluate("!!document.querySelector('[aria-label=\"Green purpose\"]')"),
+    evaluate("!!document.querySelector('.colours-view [aria-label=\"Name Green\"]')"),
   );
   await evaluate(
-    "(()=>{const input=document.querySelector('[aria-label=\"Green purpose\"]');input.value='Ideas';input.dispatchEvent(new Event('input',{bubbles:true}));[...document.querySelectorAll('button')].find(button=>button.textContent==='Save colour labels').click()})()",
+    "(()=>{document.querySelector('.colours-view [aria-label=\"Name Green\"]').click();const input=document.querySelector('[aria-label=\"Name for Green\"]');input.value='Ideas';input.closest('form').requestSubmit()})()",
   );
   await until(() =>
     evaluate(
       "document.querySelector('[aria-label=\"Filter highlights by colour\"]').selectedOptions[0].textContent==='Green · Ideas'",
     ),
   );
+  await until(() =>
+    evaluate(
+      "document.querySelectorAll('.colours-view .highlight-card').length>=2 && [...document.querySelectorAll('.colours-view .card-colour-name')].every(tag=>tag.textContent==='Ideas')",
+    ),
+  );
+  await capture("colours", null);
+  await evaluate(
+    "[...document.querySelectorAll('.view-navigation button')].find(button=>button.textContent==='Sources').click()",
+  );
   const afterLabels = await evaluate(
     `(async()=> (await (globalThis.browser??globalThis.chrome).storage.local.get(${JSON.stringify(`annotations:${row.conversation}`)}))[${JSON.stringify(`annotations:${row.conversation}`)}])()`,
   );
   assert.deepEqual(afterLabels, beforeLabels);
-  await evaluate("document.querySelector('.colour-labels').open=false");
   await capture("colour-filter", null);
   await evaluate("document.querySelector('.clear-colour-filter').click()");
   await until(() =>
@@ -244,6 +246,6 @@ export async function runEditorSmoke({
     ),
   );
   console.log(
-    "PASS: installed editor tabs, keyboard navigation, draft preservation, save/discard, canonical colour/search/archive filters and non-destructive colour purposes.",
+    "PASS: installed editor tabs, keyboard navigation, draft preservation, save/discard, canonical colour/search/archive filters and non-destructive colour names in the Colours view.",
   );
 }

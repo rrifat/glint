@@ -26,8 +26,9 @@ export async function organisationChanges(storage, msg, now = Date.now()) {
       typeof msg.conversation !== "string" ||
       typeof msg.highlightId !== "string" ||
       typeof msg.note !== "string" ||
-      !Array.isArray(msg.collectionIds) ||
-      msg.collectionIds.some(
+      // Omitted collectionIds leave earlier topic memberships untouched.
+      (msg.collectionIds !== undefined && !Array.isArray(msg.collectionIds)) ||
+      (msg.collectionIds ?? []).some(
         (id) =>
           typeof id !== "string" ||
           !collections.some((c) => c.id === id && !c.deleted),
@@ -46,6 +47,7 @@ export async function organisationChanges(storage, msg, now = Date.now()) {
         ? { review: validateReview(msg.review) }
         : {}),
     };
+    if (msg.collectionIds === undefined) return { changes: { [key]: updated } };
     const desired = new Set(msg.collectionIds);
     const next = memberships.map((row) =>
       row.conversation === msg.conversation &&

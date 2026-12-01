@@ -6,7 +6,7 @@ const code = (
   await build({
     stdin: {
       contents:
-        'import { makeReuse, formatSelection } from "./src/selected-reuse.js"; import { inScope } from "./src/topic-browser.js"; Object.assign(globalThis,{makeReuse,formatSelection,inScope});',
+        'import { makeReuse, formatSelection } from "./src/selected-reuse.js"; import { inScope } from "./src/colour-filter.js"; Object.assign(globalThis,{makeReuse,formatSelection,inScope});',
       resolveDir: process.cwd(),
     },
     bundle: true,
@@ -26,26 +26,17 @@ const row = {
   anchor: { exact: "Line one\n```code```\n😀" },
   context: { before: "Earlier paragraph" },
 };
-test("scope filters archives and multi-membership before reuse and formatting preserves full source text", () => {
+test("scope filters archives and colours before reuse and formatting preserves full source text", () => {
   const dom = new JSDOM("", { runScripts: "outside-only" });
   const w = dom.window;
   try {
     w.eval(code);
-    const memberships = [
-      { ...row, highlightId: row.id, collectionId: "topic", active: true },
-    ];
-    assert.equal(w.inScope(row, { topic: "topic" }, memberships), true);
-    assert.equal(w.inScope(row, { topic: "unsorted" }, memberships), false);
+    assert.equal(w.inScope(row, { colour: "yellow" }), true);
+    assert.equal(w.inScope(row, { colour: "#FFD600" }), true);
+    assert.equal(w.inScope(row, { colour: "blue" }), false);
+    assert.equal(w.inScope({ ...row, archived: true }, {}), false);
     assert.equal(
-      w.inScope({ ...row, archived: true }, { topic: "topic" }, memberships),
-      false,
-    );
-    assert.equal(
-      w.inScope(
-        { ...row, archived: true },
-        { archive: "archived", topic: "topic" },
-        memberships,
-      ),
+      w.inScope({ ...row, archived: true }, { archive: "archived" }),
       true,
     );
     const output = w.formatSelection([row], {

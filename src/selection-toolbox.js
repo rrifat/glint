@@ -1,4 +1,4 @@
-import { COLORS, colorValue, textColor } from "./colors.js";
+import { COLORS, colorValue, colorName, textColor } from "./colors.js";
 import {
   loadSavedColors,
   deleteSavedColor,
@@ -6,6 +6,8 @@ import {
   loadPinnedColors,
   savePinnedColors,
   MAX_PINNED_COLORS,
+  loadColourLabels,
+  saveColourLabel,
 } from "./saved-colors.js";
 
 // The floating selection toolbox owns its own shadow DOM, colour controls,
@@ -37,17 +39,21 @@ button,input{font:inherit;box-sizing:border-box}button{cursor:pointer}button:foc
 .palette-details[data-editing] .saved-swatch[aria-pressed=true] .pin{display:block}
 .add-colour{display:grid;place-items:center;width:29px;height:29px;padding:0;border:1.5px dashed var(--muted);border-radius:50%;background:transparent;color:var(--muted)}.add-colour svg{width:14px;height:14px;pointer-events:none}.add-colour:hover{color:var(--ink);border-color:var(--ink)}.add-colour[aria-expanded=true]{border-style:solid;border-color:var(--focus);color:var(--focus)}
 .edit-hint{margin:10px 0 0;font-size:11px;color:var(--muted)}
-.custom{display:flex;align-items:stretch;height:34px;margin-top:12px;border:1px solid var(--line);border-radius:8px;background:var(--raised);overflow:hidden}.custom:focus-within{border-color:var(--focus)}.custom :focus-visible{outline-offset:-2px}
+.name-colour{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}.name-colour .caption{display:block;margin-bottom:7px}
+.name-target{display:flex;align-items:center;gap:7px;margin-bottom:7px}.name-swatch{flex:none;width:18px;height:18px;border-radius:50%;border:1px solid #0005;background:var(--swatch)}
+.name-target select{flex:1;min-width:0;height:30px;border:1px solid var(--line);border-radius:7px;background:var(--raised);color:var(--ink);padding:0 6px}
+.name-colour .joined{margin-top:0}.name-colour .joined input[type=text]{font:12px/1.4 system-ui}
+.custom,.joined{display:flex;align-items:stretch;height:34px;margin-top:12px;border:1px solid var(--line);border-radius:8px;background:var(--raised);overflow:hidden}:is(.custom,.joined):focus-within{border-color:var(--focus)}:is(.custom,.joined) :focus-visible{outline-offset:-2px}
 .custom input[type=color]{flex:none;width:34px;height:100%;padding:7px;border:0;border-right:1px solid var(--line);background:transparent;cursor:pointer;-webkit-appearance:none;appearance:none}.custom input[type=color]::-webkit-color-swatch-wrapper{padding:0}.custom input[type=color]::-webkit-color-swatch{border:1px solid #0005;border-radius:50%}.custom input[type=color]::-moz-color-swatch{border:1px solid #0005;border-radius:50%}
-.custom input[type=text]{flex:1;min-width:0;height:100%;padding:0 9px;border:0;background:transparent;color:var(--ink);font:12px/1.4 ui-monospace,monospace}.custom input[type=text]:focus-visible{outline:none}.custom input[aria-invalid=true]{color:var(--danger)}
-.apply{flex:none;border:0;background:var(--focus);color:#182538;padding:0 13px;font-size:11px;font-weight:700}.apply:hover{background:#c6dbff}
+.custom input[type=text],.joined input[type=text]{flex:1;min-width:0;height:100%;padding:0 9px;border:0;background:transparent;color:var(--ink);font:12px/1.4 ui-monospace,monospace}.custom input[type=text]:focus-visible,.joined input[type=text]:focus-visible{outline:none}.custom input[aria-invalid=true]{color:var(--danger)}
+.apply,.save-name{flex:none;border:0;background:var(--focus);color:#182538;padding:0 13px;font-size:11px;font-weight:700}:is(.apply,.save-name):hover{background:#c6dbff}
 .organise-saved{border-top:1px solid var(--line);margin-top:12px;padding-top:10px;display:flex;gap:6px;flex-wrap:wrap}.organise-saved button,.organise-saved select{background:var(--raised);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:6px}.organise-saved select{max-width:100%}
 .status{position:fixed;bottom:20px;left:20px;max-width:min(380px,calc(100vw - 40px));background:#252d38;color:#f4f7fb;border:1px solid #546173;padding:9px 15px;border-radius:18px;box-shadow:0 10px 28px #0d152340;font:13px/1.4 system-ui;z-index:2147483647;box-sizing:border-box}[hidden]{display:none!important}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 @media(prefers-color-scheme:dark){.palette{--surface:#252d38;--raised:#374251;--line:#546173;box-shadow:0 18px 44px #0009,0 3px 10px #0006}}
 @media(max-width:300px){.toolbar{flex-wrap:wrap}.toolbar .swatches{flex:1}.divider{display:none}}
 @media(forced-colors:active){.swatch,.add-colour,.delete-saved-colour{forced-color-adjust:none}}
-</style><div class="palette" role="group" aria-label="Highlight controls" hidden><div class="toolbar"><button type="button" class="drag-handle" aria-label="Move highlight toolbox" title="Drag to move, or focus and use arrow keys"><svg viewBox="0 0 12 16" fill="currentColor" aria-hidden="true"><circle cx="4" cy="4" r="1"/><circle cx="8" cy="4" r="1"/><circle cx="4" cy="8" r="1"/><circle cx="8" cy="8" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="8" cy="12" r="1"/></svg></button><span class="divider" aria-hidden="true"></span><div class="swatches" role="group" aria-label="Toolbar highlight colours"></div><span class="divider" aria-hidden="true"></span><button type="button" class="custom-toggle" aria-label="More highlight colours" title="More colours" aria-expanded="false"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></button></div><div class="palette-details" hidden><div class="grid extra-swatches" role="group" aria-label="More highlight colours"></div><div class="colours-head"><div class="caption" id="your-colours">Your colours</div><button type="button" class="edit-colours" aria-pressed="false" aria-label="Edit your colours" hidden>Edit</button></div><div class="grid saved-swatches" role="group" aria-labelledby="your-colours"></div><p class="edit-hint" hidden>Pin up to three to the toolbar. Deleting a colour keeps your highlights.</p><div class="custom" hidden><input type="color" value="#ffe082" aria-label="Custom colour picker"><input type="text" value="#ffe082" aria-label="Custom colour hex code" spellcheck="false" maxlength="7"><button type="button" class="apply" aria-label="Apply and save custom colour">Apply</button></div></div></div><div class="status" role="status" hidden></div>`;
+</style><div class="palette" role="group" aria-label="Highlight controls" hidden><div class="toolbar"><button type="button" class="drag-handle" aria-label="Move highlight toolbox" title="Drag to move, or focus and use arrow keys"><svg viewBox="0 0 12 16" fill="currentColor" aria-hidden="true"><circle cx="4" cy="4" r="1"/><circle cx="8" cy="4" r="1"/><circle cx="4" cy="8" r="1"/><circle cx="8" cy="8" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="8" cy="12" r="1"/></svg></button><span class="divider" aria-hidden="true"></span><div class="swatches" role="group" aria-label="Toolbar highlight colours"></div><span class="divider" aria-hidden="true"></span><button type="button" class="custom-toggle" aria-label="More highlight colours" title="More colours" aria-expanded="false"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></button></div><div class="palette-details" hidden><div class="grid extra-swatches" role="group" aria-label="More highlight colours"></div><div class="colours-head"><div class="caption" id="your-colours">Your colours</div><button type="button" class="edit-colours" aria-pressed="false" aria-label="Edit your colours">Edit</button></div><div class="grid saved-swatches" role="group" aria-labelledby="your-colours"></div><p class="edit-hint" hidden>Pin up to three to the toolbar. Deleting a colour keeps your highlights.</p><div class="name-colour" hidden><span class="caption">Name a colour</span><div class="name-target"><span class="name-swatch" aria-hidden="true"></span><select aria-label="Colour to name"></select></div><div class="joined name-field"><input type="text" maxlength="64" placeholder="e.g. Ideas" aria-label="Colour name" spellcheck="false"><button type="button" class="save-name">Save</button></div></div><div class="custom" hidden><input type="color" value="#ffe082" aria-label="Custom colour picker"><input type="text" value="#ffe082" aria-label="Custom colour hex code" spellcheck="false" maxlength="7"><button type="button" class="apply" aria-label="Apply and save custom colour">Apply</button></div></div></div><div class="status" role="status" hidden></div>`;
 
 const PIN_ICON =
   '<svg class="pin" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16 9V4h1a1 1 0 0 0 0-2H7a1 1 0 0 0 0 2h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"/></svg>';
@@ -71,6 +77,8 @@ export function createSelectionToolbox({
   peekColors = peekSavedColors,
   loadPins = loadPinnedColors,
   savePins = savePinnedColors,
+  loadLabels = loadColourLabels,
+  saveLabel = saveColourLabel,
   document: doc = document,
   window: win = window,
 } = {}) {
@@ -93,6 +101,19 @@ export function createSelectionToolbox({
   const savedSwatches = shadow.querySelector(".saved-swatches");
   const editButton = shadow.querySelector(".edit-colours");
   const editHint = shadow.querySelector(".edit-hint");
+  const nameRow = shadow.querySelector(".name-colour");
+  const nameTarget = nameRow.querySelector("select");
+  const nameSwatch = nameRow.querySelector(".name-swatch");
+  const nameInput = nameRow.querySelector("input");
+  const nameSave = nameRow.querySelector(".save-name");
+  let labels = {};
+  const nameOf = (color) => labels[colorValue(color)] || "";
+  const plainName = (color) =>
+    color.startsWith("#") ? color : colorName(color);
+  const highlightLabel = (color) =>
+    nameOf(color)
+      ? `Highlight ${color} · ${nameOf(color)}`
+      : `Highlight ${color}`;
   let statusTimer;
   function notify(message, persistent = false) {
     if (!active) return;
@@ -109,7 +130,7 @@ export function createSelectionToolbox({
     button.dataset.color = color;
     button.style.setProperty("--swatch", colorValue(color));
     button.style.setProperty("--swatch-ink", textColor(color));
-    button.title = `Highlight ${color}`;
+    button.title = highlightLabel(color);
     button.setAttribute("aria-label", button.title);
     button.addEventListener("mousedown", (event) => event.preventDefault());
     button.addEventListener("click", () => {
@@ -195,7 +216,7 @@ export function createSelectionToolbox({
           void Promise.resolve(savePins(pins)).catch(() => {});
         }
         await refreshSavedColors();
-        (managing && savedColors.length ? editButton : addTile).focus();
+        (managing ? editButton : addTile).focus();
         notify("Saved colour deleted. Existing highlights are unchanged.");
       } catch (error) {
         onError?.(error);
@@ -208,16 +229,71 @@ export function createSelectionToolbox({
 
   function renderSaved() {
     savedSwatches.replaceChildren(...savedColors.map(savedEntry), addTile);
-    editButton.hidden = !savedColors.length;
-    if (!savedColors.length && managing) setManaging(false);
-    else labelSaved();
+    labelSaved();
   }
+
+  // Names appear in every swatch's tooltip and in the Edit-mode naming row.
+  function relabel() {
+    for (const button of shadow.querySelectorAll(".swatch:not(.saved-swatch)")) {
+      button.title = highlightLabel(button.dataset.color);
+      button.setAttribute("aria-label", button.title);
+    }
+    labelSaved();
+    renderNameTargets();
+  }
+  function nameChoices() {
+    return [...new Set([...barRendered, ...COLORS, ...savedColors])];
+  }
+  function renderNameTargets(preferred) {
+    const previous = preferred ?? nameTarget.value;
+    const choices = nameChoices();
+    nameTarget.replaceChildren(
+      ...choices.map((color) => {
+        const option = doc.createElement("option");
+        option.value = color;
+        option.textContent = nameOf(color)
+          ? `${plainName(color)} · ${nameOf(color)}`
+          : plainName(color);
+        return option;
+      }),
+    );
+    nameTarget.value = choices.includes(previous) ? previous : LEAD_COLOR;
+    nameSwatch.style.setProperty("--swatch", colorValue(nameTarget.value));
+  }
+  function chooseNameTarget(color) {
+    renderNameTargets(color);
+    nameInput.value = nameOf(nameTarget.value);
+  }
+  nameTarget.addEventListener("change", () => chooseNameTarget(nameTarget.value));
+  async function saveName() {
+    const color = nameTarget.value;
+    nameSave.disabled = true;
+    try {
+      const saved = await saveLabel(colorValue(color), nameInput.value);
+      labels = saved || { ...labels, [colorValue(color)]: nameInput.value.trim() };
+      relabel();
+      nameInput.value = nameOf(color);
+      notify(
+        nameOf(color)
+          ? `${plainName(color)} is now “${nameOf(color)}”.`
+          : `Name cleared from ${plainName(color)}.`,
+      );
+    } catch (error) {
+      onError?.(error);
+    } finally {
+      nameSave.disabled = false;
+    }
+  }
+  nameSave.addEventListener("click", () => void saveName());
+  nameInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") void saveName();
+  });
 
   function labelSaved() {
     for (const button of savedSwatches.querySelectorAll(".saved-swatch")) {
       const color = button.dataset.color;
       const label = !managing
-        ? `Highlight ${color}`
+        ? highlightLabel(color)
         : pinnedColors().includes(color)
           ? `Unpin ${color} from toolbar`
           : `Pin ${color} to toolbar`;
@@ -255,6 +331,11 @@ export function createSelectionToolbox({
       on ? "Finish editing your colours" : "Edit your colours",
     );
     editHint.hidden = !on;
+    nameRow.hidden = !on;
+    if (on) {
+      const chosen = new Set(currentEditing.map((a) => a.color));
+      chooseNameTarget(chosen.size === 1 ? [...chosen][0] : LEAD_COLOR);
+    }
     addTile.hidden = on;
     if (on) setAddOpen(false);
     labelSaved();
@@ -287,11 +368,13 @@ export function createSelectionToolbox({
     }
   }
 
-  function applyColours(colors, pinned) {
+  function applyColours(colors, pinned, names) {
     savedColors = colors;
     pins = pinned;
+    if (names) labels = names;
     renderBar();
     renderSaved();
+    relabel();
     markPressed();
     positionPalette();
   }
@@ -301,9 +384,13 @@ export function createSelectionToolbox({
     if (!active) return;
     const request = ++savedRequest;
     try {
-      const [colors, pinned] = await Promise.all([loadColors(), loadPins()]);
+      const [colors, pinned, names] = await Promise.all([
+        loadColors(),
+        loadPins(),
+        Promise.resolve(loadLabels()).catch(() => null),
+      ]);
       if (!active || request !== savedRequest) return;
-      applyColours(colors, pinned);
+      applyColours(colors, pinned, names);
     } catch (error) {
       if (active && request === savedRequest) onError?.(error);
     }
@@ -312,10 +399,12 @@ export function createSelectionToolbox({
   renderBar();
   // Read local preferences early so the first toolbox already shows the user's
   // colours. show() performs the authoritative load and reports failures.
-  void Promise.all([peekColors(), loadPins()])
-    .then(([colors, pinned]) => {
-      if (!active || savedRequest || !colors) return;
-      applyColours(colors, pinned);
+  void Promise.all([peekColors(), loadPins(), loadLabels()])
+    .then(([colors, pinned, names]) => {
+      if (!active || savedRequest) return;
+      if (names) labels = names;
+      if (colors) applyColours(colors, pinned);
+      else relabel();
     })
     .catch(() => {});
 

@@ -294,3 +294,45 @@ test("version 3 preserves file identity; older versions and malformed sources ca
     [conversationRow],
   );
 });
+
+test("colour names travel in backups at any version; names already set locally win", async () => {
+  const { COLOUR_LABELS_KEY } = await import("../src/colour-filter.js");
+  const row = {
+    id: "named",
+    conversation: "web:https://example.com/",
+    provider: "web",
+    scope: "page",
+    url: "https://example.com/",
+    title: "Example",
+    note: "",
+    color: "yellow",
+    messageId: null,
+    createdAt: 1,
+    anchor: { exact: "Hello", prefix: "", suffix: "", start: 0, end: 5 },
+  };
+  const backup = createBackup({
+    [keyFor(row.conversation)]: [row],
+    [COLOUR_LABELS_KEY]: { yellow: "Ideas", "#2495FF": "To try", bad: "x" },
+  });
+  assert.equal(backup.version, 1, "names never force a newer backup format");
+  assert.deepEqual(backup.colourLabels, { "#ffd600": "Ideas", "#2495ff": "To try" });
+  assert.equal(createBackup({ [keyFor(row.conversation)]: [row] }).colourLabels, undefined);
+  const merge = await importChanges(backup, async () => ({
+    [COLOUR_LABELS_KEY]: { "#ffd600": "Work" },
+  }));
+  assert.equal(merge.labelsAdded, 1);
+  assert.deepEqual(merge.changes[COLOUR_LABELS_KEY], {
+    "#ffd600": "Work",
+    "#2495ff": "To try",
+  });
+  const repeat = await importChanges(backup, async () => ({
+    [COLOUR_LABELS_KEY]: merge.changes[COLOUR_LABELS_KEY],
+    [keyFor(row.conversation)]: [row],
+  }));
+  assert.equal(repeat.labelsAdded, 0);
+  assert.equal(Object.hasOwn(repeat.changes, COLOUR_LABELS_KEY), false);
+  assert.throws(
+    () => validateBackup({ ...backup, colourLabels: ["Ideas"] }),
+    /colour names are invalid/,
+  );
+});

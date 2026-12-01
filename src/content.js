@@ -1,5 +1,6 @@
 import { captureContext } from "./context-capture.js";
 import { SAVED_COLORS_KEY, PINNED_COLORS_KEY } from "./saved-colors.js";
+import { COLOUR_LABELS_KEY } from "./colour-filter.js";
 import { adapterFor } from "./adapters.js";
 import { browser, onMessage } from "./browser.js";
 import { createRestoreEngine } from "./restore-engine.js";
@@ -469,7 +470,9 @@ browser.storage.onChanged.addListener((changes, area) => {
   if (!extensionActive || area !== "local") return;
   const own = changes[keyFor(conversation)];
   if (own && highlightsChanged(own)) void reload().catch(reportError);
-  if (
+  // Names refresh even while hidden, so the next toolbox shows them at once.
+  if (changes[COLOUR_LABELS_KEY]) void toolbox.refreshSavedColors();
+  else if (
     (changes[SAVED_COLORS_KEY] || changes[PINNED_COLORS_KEY]) &&
     toolbox.isVisible()
   )

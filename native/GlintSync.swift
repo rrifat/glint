@@ -220,7 +220,7 @@ final class Database {
                 "INSERT OR IGNORE INTO meta VALUES ('schema','1'),('seq','0'),('database',?)",
                 [UUID().uuidString])
             guard
-                ["1", "2", "3", "4", "5", "6"].contains(
+                ["1", "2", "3", "4", "5", "6", "7"].contains(
                     try scalar("SELECT value FROM meta WHERE key='schema'"))
             else {
                 try fail("Unsupported database version")
@@ -233,6 +233,11 @@ final class Database {
                 "CREATE TABLE IF NOT EXISTS palette_colors (color TEXT PRIMARY KEY, rev INTEGER NOT NULL, deleted INTEGER NOT NULL)"
             )
             try run("CREATE INDEX IF NOT EXISTS palette_revision ON palette_colors(rev)")
+            // Colour names: one last-writer-wins row per colour; an empty label clears it.
+            try run(
+                "CREATE TABLE IF NOT EXISTS colour_labels (color TEXT PRIMARY KEY, row TEXT NOT NULL, rev INTEGER NOT NULL)"
+            )
+            try run("CREATE INDEX IF NOT EXISTS colour_label_revision ON colour_labels(rev)")
             try run(
                 "CREATE TABLE IF NOT EXISTS applied (id TEXT PRIMARY KEY, digest TEXT NOT NULL)")
             try run(
@@ -356,6 +361,33 @@ final class Database {
                     [
                         color, String(rev), kind == "palette-delete" ? "1" : "0",
                     ])
+            }
+            try run("INSERT INTO applied VALUES(?,?)", [id, digest])
+            return
+        }
+        if ["label-seed", "label-set"].contains(kind) {
+            guard let color = op["color"] as? String,
+                color.range(of: "^#[0-9a-f]{6}$", options: .regularExpression) != nil,
+                let label = op["label"] as? String, label.utf16.count <= 64,
+                kind == "label-set" || !label.isEmpty
+            else { try fail("Invalid colour name") }
+            let digest = SHA256.hash(data: Data((client + (try json(op))).utf8)).map {
+                String(format: "%02x", $0)
+            }.joined()
+            if let previous = try query("SELECT digest FROM applied WHERE id=?", [id]).first {
+                guard previous["digest"] == digest else {
+                    try fail("Operation ID reused with different data")
+                }
+                return
+            }
+            let incoming = try json(["color": color, "label": label])
+            let existing = try query("SELECT row FROM colour_labels WHERE color=?", [color]).first?["row"]
+            if existing != incoming {
+                // A seed never overrides a shared name. It re-emits the shared
+                // row instead, so a browser whose seed was queued adopts it.
+                try run(
+                    "INSERT OR REPLACE INTO colour_labels VALUES(?,?,?)",
+                    [color, kind == "label-seed" ? existing ?? incoming : incoming, String(try next())])
             }
             try run("INSERT INTO applied VALUES(?,?)", [id, digest])
             return
@@ -500,6 +532,7 @@ final class Database {
         let reviewCapable = (request["organisationSchema"] as? Int ?? 0) >= 2
         let organisationCapable = (request["organisationSchema"] as? Int ?? 0) >= 1
         let paletteCapable = (request["paletteSchema"] as? Int ?? 0) >= 1
+        let labelCapable = (request["labelSchema"] as? Int ?? 0) >= 1
         if command == "conflicts" {
             try run("BEGIN")
             let schema = try scalar("SELECT value FROM meta WHERE key='schema'")
@@ -507,12 +540,13 @@ final class Database {
                 try fail(
                     "Update Glint in this browser: shared highlights require annotation schema 3")
             }
-            if !learningCapable && schema == "6" { try fail("Update Glint to sync study sheets and cards") }
-            if !reviewCapable && ["5", "6"].contains(schema) { try fail("Update Glint to sync review progress") }
-            if !organisationCapable && ["4", "5", "6"].contains(schema) {
+            if !labelCapable && schema == "7" { try fail("Update Glint in this browser to sync colour names") }
+            if !learningCapable && ["6", "7"].contains(schema) { try fail("Update Glint to sync study sheets and cards") }
+            if !reviewCapable && ["5", "6", "7"].contains(schema) { try fail("Update Glint to sync review progress") }
+            if !organisationCapable && ["4", "5", "6", "7"].contains(schema) {
                 try fail("Update Glint in this browser to sync context and collections")
             }
-            if !paletteCapable && ["3", "4", "5", "6"].contains(schema) {
+            if !paletteCapable && ["3", "4", "5", "6", "7"].contains(schema) {
                 try fail("Update Glint in this browser to sync saved custom colours")
             }
             let after = request["after"] as? Int ?? 0
@@ -520,7 +554,8 @@ final class Database {
                 "SELECT * FROM conflicts WHERE seq>? ORDER BY seq LIMIT 5", [String(after)])
             let result: [String: Any] = [
                 "ok": true, "protocol": 1, "annotationSchema": 3,
-                "paletteSchema": 1, "organisationSchema": 2, "learningSchema": 1, "database": identity,
+                "paletteSchema": 1, "organisationSchema": 2, "learningSchema": 1, "labelSchema": 1,
+                "database": identity,
                 "conflicts": try rows.map { r in
                     [
                         "seq": Int(r["seq"]!)!, "id": r["id"]!, "reason": r["reason"]!,
@@ -549,12 +584,14 @@ final class Database {
             guard let row = op["row"] as? [String: Any] else { return false }
             return row["context"] != nil || row["archived"] != nil || row["review"] != nil || row["learningSheet"] != nil
         }
+        let hasLabels = ops.contains { ($0["kind"] as? String ?? "").hasPrefix("label-") }
         let beforeSchema = try scalar("SELECT value FROM meta WHERE key='schema'")
-        if learningCapable && hasLearning && beforeSchema != "6" { try backupOrganisation("before-learning") }
-        if reviewCapable && hasReview && !["5", "6"].contains(beforeSchema) {
+        if labelCapable && hasLabels && beforeSchema != "7" { try backupOrganisation("before-labels") }
+        if learningCapable && hasLearning && !["6", "7"].contains(beforeSchema) { try backupOrganisation("before-learning") }
+        if reviewCapable && hasReview && !["5", "6", "7"].contains(beforeSchema) {
             try backupOrganisation("before-review")
         }
-        if organisationCapable && hasOrganisation && !["4", "5", "6"].contains(beforeSchema) {
+        if organisationCapable && hasOrganisation && !["4", "5", "6", "7"].contains(beforeSchema) {
             try backupOrganisation()
         }
         try run("BEGIN IMMEDIATE")
@@ -572,14 +609,17 @@ final class Database {
                 ["palette-seed", "palette-add", "palette-delete"].contains(
                     $0["kind"] as? String ?? "")
             }
-            if !learningCapable && (hasLearning || schema == "6") { try fail("Update Glint to sync study sheets and cards") }
-            if !reviewCapable && (hasReview || ["5", "6"].contains(schema)) {
+            if !labelCapable && (hasLabels || schema == "7") {
+                try fail("Update Glint in this browser to sync colour names")
+            }
+            if !learningCapable && (hasLearning || ["6", "7"].contains(schema)) { try fail("Update Glint to sync study sheets and cards") }
+            if !reviewCapable && (hasReview || ["5", "6", "7"].contains(schema)) {
                 try fail("Update Glint to sync review progress")
             }
-            if !organisationCapable && (hasOrganisation || ["4", "5", "6"].contains(schema)) {
+            if !organisationCapable && (hasOrganisation || ["4", "5", "6", "7"].contains(schema)) {
                 try fail("Update Glint in this browser to sync context and collections")
             }
-            if !paletteCapable && (hasPalette || ["3", "4", "5", "6"].contains(schema)) {
+            if !paletteCapable && (hasPalette || ["3", "4", "5", "6", "7"].contains(schema)) {
                 try fail("Update Glint in this browser to sync saved custom colours")
             }
             guard cursor <= Int(try scalar("SELECT value FROM meta WHERE key='seq'"))! else {
@@ -588,22 +628,23 @@ final class Database {
             for op in ops { try apply(op, client: client) }
             // The tables remain compatible, but an old helper must refuse this
             // database rather than serve source-bound records to an old client.
-            let required = hasLearning ? 6 : hasReview ? 5 : hasOrganisation ? 4 : hasPalette ? 3 : hasSources ? 2 : 1
+            let required = hasLabels ? 7 : hasLearning ? 6 : hasReview ? 5 : hasOrganisation ? 4 : hasPalette ? 3 : hasSources ? 2 : 1
             if required > (Int(schema) ?? 1) {
                 try run("UPDATE meta SET value=? WHERE key='schema'", [String(required)])
             }
             let changes = try query(
-                "SELECT kind,row,rev,deleted FROM (SELECT 'annotation' AS kind,row,rev,deleted FROM records WHERE rev>? UNION ALL SELECT 'palette' AS kind,color AS row,rev,deleted FROM palette_colors WHERE rev>? UNION ALL SELECT entity AS kind,row,rev,0 AS deleted FROM organisation WHERE rev>?) ORDER BY rev LIMIT 5",
-                [String(cursor), String(cursor), String(cursor)])
+                "SELECT kind,row,rev,deleted FROM (SELECT 'annotation' AS kind,row,rev,deleted FROM records WHERE rev>? UNION ALL SELECT 'palette' AS kind,color AS row,rev,deleted FROM palette_colors WHERE rev>? UNION ALL SELECT entity AS kind,row,rev,0 AS deleted FROM organisation WHERE rev>? UNION ALL SELECT 'label' AS kind,row,rev,0 AS deleted FROM colour_labels WHERE rev>?) ORDER BY rev LIMIT 5",
+                [String(cursor), String(cursor), String(cursor), String(cursor)])
             let last = changes.last.flatMap { Int($0["rev"]!) } ?? cursor
             let more =
                 try scalar(
-                    "SELECT COUNT(*) FROM (SELECT rev FROM records WHERE rev>? UNION ALL SELECT rev FROM palette_colors WHERE rev>? UNION ALL SELECT rev FROM organisation WHERE rev>? LIMIT 1)",
-                    [String(last), String(last), String(last)]) != "0"
+                    "SELECT COUNT(*) FROM (SELECT rev FROM records WHERE rev>? UNION ALL SELECT rev FROM palette_colors WHERE rev>? UNION ALL SELECT rev FROM organisation WHERE rev>? UNION ALL SELECT rev FROM colour_labels WHERE rev>? LIMIT 1)",
+                    [String(last), String(last), String(last), String(last)]) != "0"
             let count = Int(try scalar("SELECT COUNT(*) FROM conflicts"))!
             let result: [String: Any] = [
                 "ok": true, "protocol": 1, "annotationSchema": 3,
-                "paletteSchema": 1, "organisationSchema": 2, "learningSchema": 1, "database": identity,
+                "paletteSchema": 1, "organisationSchema": 2, "learningSchema": 1, "labelSchema": 1,
+                "database": identity,
                 "ack": ops.map { $0["op"]! }, "cursor": last, "more": more, "conflictCount": count,
                 "changes": try changes.filter { $0["kind"] == "annotation" }.map {
                     [
@@ -616,6 +657,9 @@ final class Database {
                 }.map {
                     ["entity": $0["kind"]!, "row": try object($0["row"]!), "rev": Int($0["rev"]!)!]
                         as [String: Any]
+                },
+                "labelChanges": try changes.filter { $0["kind"] == "label" }.map {
+                    try object($0["row"]!).merging(["rev": Int($0["rev"]!)!]) { _, new in new }
                 },
                 "paletteChanges": changes.filter { $0["kind"] == "palette" }.map {
                     [

@@ -16,9 +16,20 @@ export function normaliseColourLabels(value) {
   if (!value || typeof value !== "object" || Array.isArray(value))
     return labels;
   for (const [colour, label] of Object.entries(value).slice(0, 128))
-    if (isColor(colour) && typeof label === "string" && label.trim())
-      labels[colorValue(colour)] = label.trim().slice(0, 64);
+    if (isColor(colour) && typeof label === "string" && clipLabel(label))
+      labels[colorValue(colour)] = clipLabel(label);
   return labels;
+}
+
+// At most 64 UTF-16 units without splitting a character; the Mac helper
+// enforces the same limit.
+export function clipLabel(value) {
+  let out = "";
+  for (const character of String(value).trim()) {
+    if (out.length + character.length > 64) break;
+    out += character;
+  }
+  return out.trim();
 }
 
 export function colourCaption(colour, labels = {}) {
@@ -53,4 +64,21 @@ export function summaryCount(summary, archive = "active", colour = "") {
     : archive === "archived"
       ? summary.archivedCount || 0
       : (summary.activeCount ?? summary.count);
+}
+
+export function inScope(
+  row,
+  { archive = "active", source = "", colour = "" } = {},
+) {
+  if (archive !== "all" && Boolean(row.archived) !== (archive === "archived"))
+    return false;
+  if (source && row.conversation !== source) return false;
+  return matchesColour(row, colour);
+}
+
+// The colour's own name when the user gave it one, otherwise its plain name.
+export function colourTitle(colour, labels = {}) {
+  const canonical = colorValue(colour);
+  const named = COLORS.find((item) => colorValue(item) === canonical);
+  return labels[canonical] || colorName(named || canonical);
 }

@@ -10,55 +10,25 @@ import {
   colourCaption,
   normaliseColourLabels,
   COLOUR_LABELS_KEY,
+  inScope,
+  clipLabel,
+  colourTitle,
 } from "../src/colour-filter.js";
-import { inScope, membershipLookup } from "../src/topic-browser.js";
 import { summarize } from "../src/storage.js";
 
-test("colour filtering uses visual colour identity and combines with archive, source and topic membership", () => {
+test("colour filtering uses visual colour identity and combines with archive and source", () => {
   const row = { id: "one", conversation: "web:one", color: "green" };
-  const memberships = membershipLookup([
-    {
-      conversation: "web:one",
-      highlightId: "one",
-      collectionId: "topic",
-      active: true,
-    },
-  ]);
   assert.equal(matchesColour(row, "#20CF55"), true);
   assert.equal(matchesColour({ ...row, color: "#20cf55" }, "green"), true);
   assert.equal(matchesColour(row, "blue"), false);
   assert.equal(matchesColour(row, "bad"), false);
+  assert.equal(inScope(row, { colour: "green", source: "web:one" }), true);
+  assert.equal(inScope(row, { colour: "green", source: "web:two" }), false);
+  assert.equal(inScope(row, { colour: "blue" }), false);
+  assert.equal(inScope({ ...row, archived: true }, { colour: "green" }), false);
   assert.equal(
-    inScope(
-      row,
-      { colour: "green", source: "web:one", topic: "topic" },
-      memberships,
-    ),
+    inScope({ ...row, archived: true }, { archive: "archived", colour: "green" }),
     true,
-  );
-  assert.equal(
-    inScope(row, { colour: "blue", topic: "topic" }, memberships),
-    false,
-  );
-  assert.equal(
-    inScope(
-      { ...row, archived: true },
-      { colour: "green", topic: "topic" },
-      memberships,
-    ),
-    false,
-  );
-  assert.equal(
-    inScope(
-      { ...row, archived: true },
-      { archive: "archived", colour: "green", topic: "topic" },
-      memberships,
-    ),
-    true,
-  );
-  assert.equal(
-    inScope(row, { colour: "green", topic: "unsorted" }, memberships),
-    false,
   );
   const counts = countColours([
     row,
@@ -94,6 +64,12 @@ test("optional colour purposes are bounded text labels and never change matching
   assert.equal(colourCaption("green", labels), "Green · Ideas");
   assert.equal(colourCaption("#20CF55", labels), "Green · Ideas");
   assert.equal(matchesColour({ color: "green" }, "#20cf55"), true);
+  assert.equal(colourTitle("green", labels), "Ideas");
+  assert.equal(colourTitle("#abcdef", labels), "Custom #abcdef");
+  // The 64-unit limit never splits a character (the Mac helper checks it too).
+  const clipped = clipLabel("a" + "😀".repeat(40));
+  assert.ok(clipped.length <= 64);
+  assert.equal(clipped, "a" + "😀".repeat(31));
 });
 
 const bundle = async (path) =>
@@ -117,7 +93,7 @@ const event = () => {
 };
 const settle = (ms = 100) => new Promise((resolve) => setTimeout(resolve, ms));
 
-test("sidebar colours apply before paging across Sources, saved groups, Topics and search; labels and failed saves preserve original records", async () => {
+test("sidebar colours apply before paging across Sources, saved groups, the Colours view and search; names and failed saves preserve original records", async () => {
   const dom = new JSDOM('<div id="app"></div>', {
     url: "https://extension.example/sidebar.html",
     runScripts: "outside-only",
@@ -345,30 +321,72 @@ test("sidebar colours apply before paging across Sources, saved groups, Topics a
     );
     click("Clear");
     choose("Filter highlights by colour", "#20cf55");
-    click("Topics");
+    click("Colours");
     await settle();
-    choose("Topic", "ideas");
+    const coloursView = w.document.querySelector(".colours-view");
+    const row = (name) =>
+      [...coloursView.querySelectorAll(".colour-row")].find((item) =>
+        item.querySelector(".colour-choice").textContent.startsWith(name),
+      );
+    assert.equal(
+      row("Green").querySelector(".colour-choice").getAttribute("aria-pressed"),
+      "true",
+    );
+    assert.match(row("Green").textContent, /5 highlights/);
+    assert.match(row("Blue").textContent, /27 highlights/);
+    assert.ok(row("Custom #123456"), "every colour in use is listed");
+    // Green across every saved page, including the unopened conversation.
+    assert.deepEqual(
+      [...coloursView.querySelectorAll(".quote")].map((q) => q.textContent),
+      [
+        "Kept passage 41",
+        "Kept passage 31",
+        "Kept passage 30",
+        "Kept passage 29",
+        "Kept passage 28",
+      ],
+    );
+    row("Blue").querySelector(".colour-choice").click();
     await settle();
-    assert.equal(
-      w.document.querySelectorAll(".topics-view .highlight-card").length,
-      1,
-    );
-    assert.equal(
-      w.document.querySelector(".topics-view .quote").textContent,
-      "Kept passage 30",
-    );
+    assert.equal(filter.value, "#2495ff");
+    assert.equal(coloursView.querySelectorAll(".highlight-card").length, 25);
+    assert.equal(coloursView.querySelector(".show-more").hidden, false);
+    row("Green").querySelector(".colour-choice").click();
+    await settle();
     search.value = "Kept passage";
     search.dispatchEvent(new w.Event("input"));
     await settle(300);
     assert.equal(
       w.document.querySelectorAll(".search-list .highlight-card").length,
-      1,
-    );
-    assert.equal(
-      w.document.querySelector(".search-list .quote").textContent,
-      "Kept passage 30",
+      5,
     );
     click("Clear");
+    click("Colours");
+    await settle();
+    row("Green").querySelector(".rename-colour").click();
+    const purpose = w.document.querySelector('[aria-label="Name for Green"]');
+    purpose.value = "Ideas";
+    // Another open panel names a different colour while this one is open.
+    await storage.set({ [COLOUR_LABELS_KEY]: { "#2495ff": "Reference" } });
+    await settle();
+    failLabels = true;
+    row("Green").querySelector(".colour-rename button[type=submit]").click();
+    await settle();
+    assert.equal(purpose.value, "Ideas");
+    assert.match(row("Green").textContent, /Not saved: storage unavailable/);
+    failLabels = false;
+    row("Green").querySelector(".colour-rename button[type=submit]").click();
+    await settle();
+    assert.equal(data[COLOUR_LABELS_KEY]["#20cf55"], "Ideas");
+    assert.equal(data[COLOUR_LABELS_KEY]["#2495ff"], "Reference");
+    assert.ok(row("Ideas"), "the name replaces the plain colour name");
+    assert.match(row("Ideas").textContent, /Green · 5 highlights/);
+    assert.equal(row("Ideas").querySelector(".colour-rename").hidden, true);
+    assert.equal(filter.selectedOptions[0].textContent, "Green · Ideas");
+    assert.equal(
+      coloursView.querySelector(".card-colour-name").textContent,
+      "Ideas",
+    );
     click("Sources");
     choose("Archive filter", "archived");
     await settle();
@@ -379,27 +397,16 @@ test("sidebar colours apply before paging across Sources, saved groups, Topics a
     click("Review");
     assert.equal(w.document.querySelector(".highlight-filters").hidden, true);
     click("Sources");
-    const legend = w.document.querySelector(".colour-labels");
-    legend.open = true;
+    choose("Archive filter", "active");
+    choose("Filter highlights by colour", "#20cf55");
     await settle();
-    const purpose = w.document.querySelector('[aria-label="Green purpose"]');
-    purpose.value = "Ideas";
-    purpose.dispatchEvent(new w.Event("input"));
-    // Another open panel edits a different colour while this draft is open.
-    await storage.set({ [COLOUR_LABELS_KEY]: { "#2495ff": "Reference" } });
-    failLabels = true;
-    click("Save colour labels");
-    await settle();
-    assert.equal(purpose.value, "Ideas");
-    assert.match(legend.textContent, /Not saved: storage unavailable/);
-    failLabels = false;
-    click("Save colour labels");
-    await settle();
-    assert.equal(data[COLOUR_LABELS_KEY]["#20cf55"], "Ideas");
-    assert.equal(data[COLOUR_LABELS_KEY]["#2495ff"], "Reference");
-    assert.equal(filter.selectedOptions[0].textContent, "Green · Ideas");
+    assert.equal(
+      w.document.querySelector(".current .card-colour-name").textContent,
+      "Ideas",
+    );
     const editor = w.document.querySelector(".current .editor");
     editor.open = true;
+    editor.dispatchEvent(new w.Event("toggle"));
     await settle();
     assert.equal(
       editor.querySelector('option[value="green"]').textContent,

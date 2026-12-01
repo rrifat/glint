@@ -124,3 +124,7 @@ Browser storage separately keeps a pre-upgrade snapshot, downloadable from Expor
 Study-sheet editing was removed from Glint on 2026-11-30, but existing sheets remain in saved highlights and still sync, so these compatibility rules continue to apply.
 
 Combined study sheets and per-expression review events require `learningSchema: 1` and advance the SQLite compatibility marker to 6. The wire protocol remains 1. Update Glint for Mac using **Set up browsers**, then update every connected extension. Old helpers are checked before sheet-bearing data is sent, and older clients refuse an upgraded database. Pending changes stay in browser storage; do not downgrade or wipe the database to bypass this check. A pre-learning SQLite backup is created before advancement, and later review/palette operations cannot lower the marker. JSON sheets/card history use backup format 6. Existing formats 1–5 remain importable.
+
+## Colour names (schema 7)
+
+Colour names use capability `labelSchema: 1` (wire protocol 1 unchanged). The first exchange that carries a colour name advances the shared database marker to **schema 7**, after saving `<database>.before-labels.sqlite`. Names are one last-writer-wins row per colour; a browser joining later adopts names already shared rather than overwriting them, and an empty name clears one everywhere. Update Glint for Mac and every connected extension together: an older helper leaves name changes pending locally with an update instruction, and older extensions/helpers refuse a schema 7 database rather than silently skip names.

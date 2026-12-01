@@ -1,8 +1,7 @@
 import { makeReview } from "./review-ui.js";
 import { REVIEW_EVENTS_KEY } from "./review-data.js";
 import { makeReuse } from "./selected-reuse.js";
-import { makeTopics, inScope, membershipLookup } from "./topic-browser.js";
-import { COLLECTIONS_KEY, MEMBERSHIPS_KEY } from "./organisation-data.js";
+import { makeColourBrowser } from "./colour-browser.js";
 import {
   keyFor,
   readConversation,
@@ -17,7 +16,11 @@ import { makeSearch } from "./sidebar-search.js";
 import { SYNC_KEY } from "./local-sync.js";
 import { SAVED_COLORS_KEY } from "./saved-colors.js";
 import { makeColourFilter } from "./colour-filter-ui.js";
-import { COLOUR_LABELS_KEY, summaryCount } from "./colour-filter.js";
+import {
+  COLOUR_LABELS_KEY,
+  summaryCount,
+  inScope,
+} from "./colour-filter.js";
 
 const app = document.getElementById("app");
 const isPopup = location.search === "?popup";
@@ -44,7 +47,7 @@ const handlers = {
   organisationSaved: async () => {
     await refresh();
     search.refresh();
-    await topics.refresh();
+    await colours.refresh();
   },
 };
 let activeView = "sources",
@@ -128,8 +131,8 @@ const reviewButton = element("button", {
   attrs: { "aria-pressed": "false" },
 });
 const review = makeReview({ showError, jump });
-const topicsButton = element("button", {
-  text: "Topics",
+const coloursButton = element("button", {
+  text: "Colours",
   attrs: { "aria-pressed": "false" },
 });
 const archiveSelect = element("select", {
@@ -141,49 +144,50 @@ for (const [value, text] of [
   ["all", "All highlights"],
 ])
   archiveSelect.append(element("option", { text, attrs: { value } }));
-navigation.append(sourceButton, topicsButton, reviewButton);
-const topics = makeTopics({
+navigation.append(sourceButton, coloursButton, reviewButton);
+const colours = makeColourBrowser({
   handlers,
   showError,
-  onScope() {
-    search.refresh();
+  labels: () => colourFilter.labels(),
+  onSelect(colour) {
+    colourFilter.set(colour);
   },
 });
 function renderView() {
   document.body.dataset.view = activeView;
   current.hidden = activeView !== "sources" || search.active();
   library.hidden = activeView !== "sources" || search.active();
-  topics.node.hidden = activeView !== "topics" || search.active();
+  colours.node.hidden = activeView !== "colours" || search.active();
   review.node.hidden = activeView !== "review";
   search.node.hidden = colourFilter.node.hidden = activeView === "review";
   reviewButton.setAttribute("aria-pressed", String(activeView === "review"));
   sourceButton.setAttribute("aria-pressed", String(activeView === "sources"));
-  topicsButton.setAttribute("aria-pressed", String(activeView === "topics"));
+  coloursButton.setAttribute("aria-pressed", String(activeView === "colours"));
   reuse.refresh();
 }
 sourceButton.addEventListener("click", () => {
   activeView = "sources";
   review.show(false);
-  topics.show(false);
+  colours.show(false);
   search.refresh();
   renderView();
 });
-topicsButton.addEventListener("click", () => {
-  activeView = "topics";
+coloursButton.addEventListener("click", () => {
+  activeView = "colours";
   review.show(false);
-  topics.show(true);
+  colours.show(true);
   search.refresh();
   renderView();
 });
 reviewButton.addEventListener("click", () => {
   activeView = "review";
-  topics.show(false);
+  colours.show(false);
   review.show(true);
   renderView();
 });
 archiveSelect.addEventListener("change", () => {
   archiveFilter = archiveSelect.value;
-  topics.setArchive(archiveFilter);
+  colours.setArchive(archiveFilter);
   scheduleRefresh();
   search.refresh();
 });
@@ -195,36 +199,22 @@ const search = makeSearch({
     renderView();
   },
   async filterRows() {
-    const data = await browser.storage.local.get([
-      COLLECTIONS_KEY,
-      MEMBERSHIPS_KEY,
-    ]);
-    const valid = new Set(
-      (data[COLLECTIONS_KEY] || []).filter((c) => !c.deleted).map((c) => c.id),
-    );
-    const memberships = membershipLookup(
-      (data[MEMBERSHIPS_KEY] || []).filter((m) => valid.has(m.collectionId)),
-    );
-    const scope = {
-      archive: archiveFilter,
-      topic: activeView === "topics" ? topics.scope().topic : "all",
-      colour: colourFilter.value(),
-    };
-    return (row) => inScope(row, scope, memberships);
+    const scope = { archive: archiveFilter, colour: colourFilter.value() };
+    return (row) => inScope(row, scope);
   },
 });
 const colourFilter = makeColourFilter({
   archiveSelect,
   showError,
   onChange(colour) {
-    topics.setColour(colour);
+    colours.setColour(colour);
     search.refresh();
     scheduleRefresh();
   },
   onLabels() {
     if (currentList.node.querySelector(".highlight-card") || library.open) scheduleRefresh();
     search.refresh();
-    void topics.refresh();
+    void colours.refresh();
   },
 });
 const sites = new Map();
@@ -302,7 +292,7 @@ content.append(
   colourFilter.node,
   search.node,
   reuse.node,
-  topics.node,
+  colours.node,
   review.node,
   current,
   library,
@@ -570,7 +560,7 @@ async function change(annotation, patch, type = "update") {
     }
     await refresh();
     search.refresh();
-    await topics.refresh();
+    await colours.refresh();
     return true;
   } catch (error) {
     showError(error);
@@ -599,7 +589,7 @@ async function deleteHighlights(targets) {
   search.refresh();
   try {
     await refresh();
-    await topics.refresh();
+    await colours.refresh();
   } catch (failure) {
     showError(failure);
   }
@@ -708,26 +698,25 @@ browser.storage.onChanged.addListener((changes, area) => {
     colourFilter.updateLabels(changes[COLOUR_LABELS_KEY].newValue);
     scheduleRefresh();
     search.refresh();
-    void topics.refresh();
+    void colours.refresh();
   }
   if (
     changes[REVIEW_EVENTS_KEY] ||
     Object.keys(changes).some((key) => key.startsWith("annotations:"))
   )
     void review.refresh();
-  if (changes[COLLECTIONS_KEY] || changes[MEMBERSHIPS_KEY]) {
-    void topics.refresh();
-    search.refresh();
-  }
   if (
-    activeView === "topics" &&
+    activeView === "colours" &&
     Object.keys(changes).some(
       (key) => key.startsWith("annotations:") || key === LIBRARY_KEY,
     )
   )
-    void topics.refresh();
+    void colours.refresh();
   if (changes[SYNC_KEY]) renderSync(changes[SYNC_KEY].newValue);
-  if (changes[SAVED_COLORS_KEY]) scheduleRefresh();
+  if (changes[SAVED_COLORS_KEY]) {
+    scheduleRefresh();
+    if (activeView === "colours") void colours.refresh();
+  }
   const own = changes[keyFor(state.conversation)];
   if (own && highlightsChanged(own)) scheduleRefresh();
   else if (

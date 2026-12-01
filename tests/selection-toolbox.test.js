@@ -19,6 +19,7 @@ function harness(options = {}) {
   const calls = { save: [], remove: [], organise: [], error: [] };
   let colors = options.colors ?? [];
   let pins = options.pins ?? null;
+  let labels = options.labels ?? {};
   const toolbox = createSelectionToolbox({
     onSave: (color) => calls.save.push(color),
     onRemove: () => calls.remove.push(true),
@@ -35,6 +36,13 @@ function harness(options = {}) {
       if (options.failPins) throw new Error("pin write failed");
       pins = [...next];
     },
+    loadLabels: async () => ({ ...labels }),
+    saveLabel: async (color, label) => {
+      if (options.failLabels) throw new Error("name write failed");
+      labels = { ...labels, [color]: label.trim() };
+      if (!labels[color]) delete labels[color];
+      return { ...labels };
+    },
     document: w.document,
     window: w,
   });
@@ -46,6 +54,8 @@ function harness(options = {}) {
     setColors: (next) => (colors = next),
     getColors: () => colors,
     getPins: () => pins,
+    getLabels: () => labels,
+    setLabels: (next) => (labels = next),
     close: () => dom.window.close(),
   };
 }
@@ -145,7 +155,10 @@ test("saved colours load on show and deleting happens through Edit mode", async 
     await settle();
     assert.deepEqual(h.getColors(), []);
     assert.equal(h.ui.querySelector(".saved-swatch"), null);
-    assert.equal(edit.hidden, true);
+    // Edit stays available without saved colours: it also names colours.
+    assert.equal(edit.hidden, false);
+    assert.equal(h.ui.querySelector(".name-colour").hidden, false);
+    edit.click();
     assert.equal(h.ui.querySelector(".palette-details").hasAttribute("data-editing"), false);
     assert.equal(h.ui.querySelector(".add-colour").hidden, false);
     assert.match(h.ui.querySelector(".status").textContent, /deleted/);
@@ -311,6 +324,83 @@ test("destroy deactivates the toolbox and suppresses further output", () => {
     assert.equal(h.toolbox.isVisible(), false);
     h.toolbox.notify("should be ignored");
     assert.equal(h.ui.querySelector(".status").hidden, true);
+  } finally {
+    h.close();
+  }
+});
+
+test("colour names show in swatch labels and can be set in Edit mode", async () => {
+  const h = harness({ colors: ["#aabbcc"], labels: { "#ffd600": "Ideas" } });
+  try {
+    await settle();
+    assert.equal(
+      h.ui.querySelector('.toolbar .swatch[data-color="yellow"]').title,
+      "Highlight yellow · Ideas",
+    );
+    h.toolbox.show({
+      rect: { left: 0, bottom: 0 },
+      editing: [{ id: "a", color: "#aabbcc", anchor: { exact: "Passage" } }],
+    });
+    await settle();
+    h.ui.querySelector(".custom-toggle").click();
+    const nameRow = h.ui.querySelector(".name-colour");
+    assert.equal(nameRow.hidden, true, "naming lives in Edit mode");
+    h.ui.querySelector(".edit-colours").click();
+    assert.equal(nameRow.hidden, false);
+    const target = nameRow.querySelector("select");
+    assert.equal(target.value, "#aabbcc", "defaults to the edited highlight's colour");
+    assert.equal(
+      target.querySelector('option[value="yellow"]').textContent,
+      "Yellow · Ideas",
+    );
+    const input = nameRow.querySelector("input");
+    input.value = "Quotes";
+    nameRow.querySelector(".save-name").click();
+    await settle();
+    assert.deepEqual(h.getLabels(), { "#ffd600": "Ideas", "#aabbcc": "Quotes" });
+    assert.equal(
+      target.querySelector('option[value="#aabbcc"]').textContent,
+      "#aabbcc · Quotes",
+    );
+    assert.match(h.ui.querySelector(".status").textContent, /now “Quotes”/);
+    // Clearing a name.
+    target.value = "yellow";
+    target.dispatchEvent(new h.w.Event("change"));
+    assert.equal(input.value, "Ideas");
+    input.value = "";
+    nameRow.querySelector(".save-name").click();
+    await settle();
+    assert.deepEqual(h.getLabels(), { "#aabbcc": "Quotes" });
+    assert.equal(
+      h.ui.querySelector('.toolbar .swatch[data-color="yellow"]').title,
+      "Highlight yellow",
+    );
+    // Names changed in another browser arrive through a refresh.
+    h.setLabels({ "#2495ff": "Reference" });
+    await h.toolbox.refreshSavedColors();
+    assert.equal(
+      h.ui.querySelector('.swatch[data-color="blue"]').title,
+      "Highlight blue · Reference",
+    );
+  } finally {
+    h.close();
+  }
+});
+
+test("a failed name write keeps the typed name and reports the error", async () => {
+  const h = harness({ failLabels: true });
+  try {
+    h.toolbox.show({ rect: { left: 0, bottom: 0 } });
+    await settle();
+    h.ui.querySelector(".custom-toggle").click();
+    h.ui.querySelector(".edit-colours").click();
+    const nameRow = h.ui.querySelector(".name-colour");
+    assert.equal(nameRow.querySelector("select").value, "yellow");
+    nameRow.querySelector("input").value = "Ideas";
+    nameRow.querySelector(".save-name").click();
+    await settle();
+    assert.equal(nameRow.querySelector("input").value, "Ideas");
+    assert.match(h.calls.error[0].message, /name write failed/);
   } finally {
     h.close();
   }

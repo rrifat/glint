@@ -1,7 +1,7 @@
 import { browser } from "./browser.js";
 
 export const backgroundFeatures = {
-  saveHighlight: 1,
+  saveHighlight: 2,
   review: 1,
 };
 export const reloadInstruction =

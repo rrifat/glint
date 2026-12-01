@@ -11,7 +11,7 @@ const code = (
   await build({
     stdin: {
       contents:
-        'import { makeCollectionPicker } from "./src/collection-picker.js"; import { makeReview } from "./src/review-ui.js"; import { makeTopics } from "./src/topic-browser.js"; import { writeDraft, readDraft } from "./src/editor-drafts.js"; Object.assign(globalThis,{makeCollectionPicker,makeReview,makeTopics,writeDraft,readDraft});',
+        'import { makeReview } from "./src/review-ui.js"; import { requireBackgroundFeature } from "./src/background-features.js"; Object.assign(globalThis,{makeReview,requireBackgroundFeature});',
       resolveDir: process.cwd(),
     },
     bundle: true,
@@ -61,15 +61,18 @@ function fixture() {
       delete data[key];
     },
   };
-  let updated = false;
+  let updated = false,
+    legacy = false;
   const calls = [];
   const runtime = {
     sendMessage: async (msg) => {
       calls.push(msg);
       if (msg.type === "background-features")
         return updated
-          ? { ok: true, capabilities: { saveHighlight: 1, review: 1 } }
-          : undefined;
+          ? { ok: true, capabilities: { saveHighlight: 2, review: 1 } }
+          : legacy
+            ? { ok: true, capabilities: { saveHighlight: 1, review: 1 } }
+            : undefined;
       if (msg.type === "organisation") {
         if (!updated && msg.action === "read")
           return {
@@ -105,97 +108,66 @@ function fixture() {
   }
   return {
     data,
+    store,
     calls,
     open,
+    legacy() {
+      legacy = true;
+    },
     update() {
       updated = true;
     },
   };
 }
 
-test("older background rejects combined saves clearly; draft topics survive reload and saved counts update together", async () => {
+test("an older background is detected before saving; saving a note leaves earlier topic memberships untouched", async () => {
   const f = fixture();
-  let dom = f.open();
-  try {
-    let w = dom.window,
-      picker = w.makeCollectionPicker(row, () => {});
-    w.document.body.append(picker.node);
-    await settle();
-    const checkbox = picker.node.querySelector("input[type=checkbox]");
-    checkbox.checked = true;
-    checkbox.dispatchEvent(new w.Event("change"));
-    picker.node.querySelector('[aria-label="New topic name"]').value = "New";
-    [...picker.node.querySelectorAll("button")]
-      .find((button) => button.textContent === "Create topic")
-      .click();
-    await settle();
-    assert.match(picker.node.textContent, /Unsaved topic changes/);
-    await w.writeDraft(row, "note", "Draft note");
-    await assert.rejects(picker.save("Draft note"), /Reload the extension/);
-    assert.equal(
-      f.calls.some((msg) => msg.action === "save-highlight"),
-      false,
-    );
-    assert.equal(f.data[MEMBERSHIPS_KEY].length, 0);
-    const topicOptions = () =>
-      [...w.document.querySelector('[aria-label="Topic"]').options].map(
-        (option) => option.textContent,
-      );
-    let topics = w.makeTopics({
-      handlers: { drafts: new Map(), change() {}, jump() {} },
-      onScope() {},
-      showError: assert.fail,
-    });
-    w.document.body.append(topics.node);
-    topics.show(true);
-    await settle();
-    assert.deepEqual(topicOptions(), [
-      "All (1)",
-      "Unsorted (1)",
-      "Existing (0)",
-      "New (0)",
-    ]);
-    dom.window.close();
-    f.update();
-    dom = f.open();
-    w = dom.window;
-    picker = w.makeCollectionPicker(row, () => {});
-    w.document.body.append(picker.node);
-    await settle();
-    assert.equal(
-      picker.node.querySelectorAll("input[type=checkbox]:checked").length,
-      2,
-    );
-    assert.equal((await w.readDraft(row)).note, "Draft note");
-    await picker.save("Draft note", {
-      enabled: true,
-      enabledAt: 1,
+  f.data[MEMBERSHIPS_KEY] = [
+    {
+      id: "membership",
+      conversation,
+      highlightId: row.id,
+      collectionId: "existing",
+      active: true,
       updatedAt: 1,
-      question: "What matters?",
-      answer: "",
-    });
-    assert.equal(
-      f.data[MEMBERSHIPS_KEY].filter((member) => member.active).length,
-      2,
+    },
+  ];
+  const dom = f.open(),
+    w = dom.window;
+  try {
+    await assert.rejects(
+      w.requireBackgroundFeature("saveHighlight"),
+      /Reload the extension/,
     );
-    assert.equal(f.data[`annotations:${conversation}`][0].review.enabled, true);
-    assert.equal((await w.readDraft(row)).collections, undefined);
-    topics = w.makeTopics({
-      handlers: { drafts: new Map(), change() {}, jump() {} },
-      onScope() {},
-      showError: assert.fail,
+    f.legacy();
+    await assert.rejects(
+      w.requireBackgroundFeature("saveHighlight"),
+      /Reload the extension/,
+      "a background that still expects topic IDs is refused",
+    );
+    f.update();
+    await w.requireBackgroundFeature("saveHighlight");
+    const before = structuredClone(f.data[MEMBERSHIPS_KEY]);
+    const { changes } = await organisationChanges(f.store, {
+      action: "save-highlight",
+      conversation,
+      highlightId: row.id,
+      note: "New note",
+      review: {
+        enabled: true,
+        enabledAt: 1,
+        updatedAt: 1,
+        question: "What matters?",
+        answer: "",
+      },
     });
-    w.document.body.append(topics.node);
-    topics.show(true);
-    await settle();
-    assert.deepEqual(topicOptions(), [
-      "All (1)",
-      "Unsorted (0)",
-      "Existing (1)",
-      "New (1)",
-    ]);
+    assert.equal(Object.hasOwn(changes, MEMBERSHIPS_KEY), false);
+    await f.store.set(changes);
+    assert.equal(f.data[`annotations:${conversation}`][0].note, "New note");
+    assert.equal(f.data[`annotations:${conversation}`][0].review.enabled, true);
+    assert.deepEqual(f.data[MEMBERSHIPS_KEY], before);
   } finally {
-    dom.window.close();
+    w.close();
   }
 });
 
@@ -228,57 +200,6 @@ test("Review later detects an older background before writing and can retry afte
     enable.click();
     await settle();
     assert.equal(f.data[`annotations:${conversation}`][0].review.enabled, true);
-  } finally {
-    w.close();
-  }
-});
-
-test("topic deletion is visible for a named topic, supports cancellation and preserves highlights", async () => {
-  const f = fixture();
-  f.update();
-  const dom = f.open(),
-    w = dom.window;
-  try {
-    const topics = w.makeTopics({
-      handlers: { drafts: new Map(), change() {}, jump() {} },
-      onScope() {},
-      showError: assert.fail,
-    });
-    w.document.body.append(topics.node);
-    topics.show(true);
-    await settle();
-    assert.equal(
-      topics.node.querySelector(".topic-actions").closest("[hidden]"),
-      null,
-    );
-    assert.equal(topics.node.querySelector(".delete-topic").disabled, true);
-    assert.match(
-      topics.node.querySelector(".topic-actions").textContent,
-      /Select a named topic/,
-    );
-    const chooser = topics.node.querySelector('[aria-label="Topic"]');
-    chooser.value = "existing";
-    chooser.dispatchEvent(new w.Event("change"));
-    await settle();
-    const remove = topics.node.querySelector(".delete-topic");
-    assert.equal(remove.closest("[hidden]"), null);
-    assert.equal(topics.node.querySelector(".topic-management").open, false);
-    remove.click();
-    await settle();
-    assert.equal(f.calls.filter((msg) => msg.action === "delete").length, 0);
-    [...topics.node.querySelectorAll("button")]
-      .find((button) => button.textContent === "Cancel deletion")
-      .click();
-    assert.equal(remove.textContent, "Delete topic");
-    remove.click();
-    remove.click();
-    await settle();
-    assert.equal(f.data[COLLECTIONS_KEY][0].deleted, true);
-    assert.equal(f.data[`annotations:${conversation}`].length, 1);
-    assert.equal(chooser.value, "all");
-    assert.ok(
-      ![...chooser.options].some((option) => option.value === "existing"),
-    );
   } finally {
     w.close();
   }

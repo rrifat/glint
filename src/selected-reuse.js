@@ -144,7 +144,7 @@ export function makeReuse({ showError, deleteHighlights }) {
     const outside = [...selected.keys()].filter(
       (id) => !visible.has(id),
     ).length;
-    count.textContent = `${selected.size} selected across sources and topics · ${outside} outside current view`;
+    count.textContent = `${selected.size} selected across all views · ${outside} outside current view`;
     preview.disabled = clear.disabled = deleteBusy || !selected.size;
     deletion.disabled = deleteBusy || !selected.size;
     cancelDelete.disabled = deleteBusy;

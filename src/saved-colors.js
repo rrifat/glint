@@ -1,4 +1,5 @@
 import { browser } from "./browser.js";
+import { COLOUR_LABELS_KEY, normaliseColourLabels } from "./colour-filter.js";
 export const SAVED_COLORS_KEY = "saved-custom-colors-v1";
 export function customColors(values) {
   return [
@@ -67,4 +68,23 @@ export async function peekSavedColors() {
   if (!storage?.get) return null;
   const stored = (await storage.get(SAVED_COLORS_KEY))?.[SAVED_COLORS_KEY];
   return Array.isArray(stored) ? customColors(stored) : null;
+}
+
+// Colour names sync like saved colours. Reading is direct for an immediate
+// toolbox; writing goes through the background so sync records the change.
+export async function loadColourLabels() {
+  const storage = localStorageArea();
+  if (!storage?.get) return {};
+  return normaliseColourLabels(
+    (await storage.get(COLOUR_LABELS_KEY))?.[COLOUR_LABELS_KEY],
+  );
+}
+export async function saveColourLabel(color, label) {
+  const result = await browser.runtime.sendMessage({
+    type: "colour-labels",
+    labels: { [color]: label },
+  });
+  if (!result?.ok)
+    throw new Error(result?.error || "Could not save the colour name.");
+  return result.labels;
 }

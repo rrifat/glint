@@ -98,8 +98,11 @@ $("import-file").addEventListener("change", async () => {
     if (version !== selectionVersion) return;
     pending = { ...backup, annotations: rows };
     $("preview").textContent =
-      `${rows.length} highlights and ${backup.collections?.length || 0} collections ready to import. Existing highlight IDs will be skipped; conflicting collection IDs will be remapped.`;
-    $("import").disabled = !rows.length && !backup.collections?.length;
+      `${rows.length} highlights and ${Object.keys(backup.colourLabels || {}).length} colour names ready to import. Existing highlight IDs will be skipped; colour names already set in this browser are kept.`;
+    $("import").disabled =
+      !rows.length &&
+      !backup.collections?.length &&
+      !Object.keys(backup.colourLabels || {}).length;
   } catch (error) {
     if (version === selectionVersion) report(error.message);
   }
@@ -111,7 +114,7 @@ $("import").addEventListener("click", async () => {
   try {
     const result = await request({ type: "import", backup: pending });
     report(
-      `Imported ${result.added} highlights; skipped ${result.skipped} existing IDs. Added ${result.collectionsAdded || 0} collections and ${result.membershipsAdded || 0} memberships. Local edits were kept. Open the saved pages to restore loaded passages.`,
+      `Imported ${result.added} highlights; skipped ${result.skipped} existing IDs. Added ${result.labelsAdded || 0} colour names. Local edits were kept. Open the saved pages to restore loaded passages.`,
     );
     pending = null;
     $("import-file").value = "";

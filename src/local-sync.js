@@ -17,6 +17,7 @@ import { keyFor, LIBRARY_KEY, summarize } from "./storage.js";
 import { validateBackup } from "./transfer.js";
 import { needsSourceSchema } from "./sources.js";
 import { SAVED_COLORS_KEY, customColors } from "./saved-colors.js";
+import { COLOUR_LABELS_KEY, normaliseColourLabels } from "./colour-filter.js";
 
 export const SYNC_KEY = "glint-local-sync-v1";
 export const HOST = "com.glint.sync";
@@ -78,6 +79,10 @@ export function createLocalSync(browser, serial) {
       remainingConversations: s?.bootstrap.length || 0,
     };
   }
+  const hasLabels = (message) =>
+    message.operations?.some((op) => op.kind.startsWith("label-"));
+  const labelUpdate =
+    "Update Glint for Mac to sync colour names. Pending changes remain saved locally.";
   const hasLearning = (message) => message.operations?.some((op) => op.row?.learningSheet || (op.entity === "review-event" && op.row?.cardId));
   async function native(message) {
     if (typeof browser.runtime.sendNativeMessage !== "function")
@@ -85,6 +90,7 @@ export function createLocalSync(browser, serial) {
         "This browser has not exposed native messaging to Glint. Reload the updated Glint extension from the extensions page, then reopen Sync on this Mac.",
       );
     if (
+      hasLabels(message) ||
       hasLearning(message) || message.operations?.some(
         (op) => op.entity === "review-event" || op.row?.review,
       )
@@ -97,6 +103,7 @@ export function createLocalSync(browser, serial) {
         paletteSchema: 1,
         organisationSchema: 2,
         learningSchema: 1,
+        labelSchema: 1,
         ...message,
         operations: [],
       });
@@ -104,8 +111,16 @@ export function createLocalSync(browser, serial) {
         throw new Error(
           capability?.error || "Could not verify the Mac helper.",
         );
+      if (hasLabels(message) && capability.labelSchema !== 1)
+        throw new Error(labelUpdate);
       if (hasLearning(message) && capability.learningSchema !== 1) throw new Error("Update Glint for Mac to sync study sheets and cards. Pending changes remain saved locally.");
-      if ((capability.organisationSchema ?? 0) < 2)
+      if (
+        (capability.organisationSchema ?? 0) < 2 &&
+        (hasLearning(message) ||
+          message.operations.some(
+            (op) => op.entity === "review-event" || op.row?.review,
+          ))
+      )
         throw new Error(
           "Update Glint for Mac to sync review progress. Pending changes remain saved locally.",
         );
@@ -116,8 +131,11 @@ export function createLocalSync(browser, serial) {
       paletteSchema: 1,
       organisationSchema: 2,
       learningSchema: 1,
+      labelSchema: 1,
       ...message,
     });
+    if (hasLabels(message) && result?.labelSchema !== 1)
+      throw new Error(labelUpdate);
     if (hasLearning(message) && result?.learningSchema !== 1) throw new Error("Update Glint for Mac to sync study sheets and cards. Pending changes remain saved locally.");
     if (
       (result?.organisationSchema ?? 0) < 2 &&
@@ -203,6 +221,11 @@ export function createLocalSync(browser, serial) {
     const op = crypto.randomUUID();
     changes[pendingKey(op)] = { op, kind, color };
     s.pending.push({ op, color });
+  }
+  function enqueueLabel(s, changes, kind, color, label) {
+    const op = crypto.randomUUID();
+    changes[pendingKey(op)] = { op, kind, color, label };
+    s.pending.push({ op, labelColor: color });
   }
   const organisationKeys = [
     [COLLECTIONS_KEY, "collection"],
@@ -319,6 +342,17 @@ export function createLocalSync(browser, serial) {
         if (!after.has(color))
           enqueueColor(s, changes, "palette-delete", color);
     }
+    if (Object.hasOwn(changes, COLOUR_LABELS_KEY)) {
+      const before = normaliseColourLabels(await read(COLOUR_LABELS_KEY, {}));
+      const after = normaliseColourLabels(changes[COLOUR_LABELS_KEY]);
+      changes[COLOUR_LABELS_KEY] = after;
+      for (const color of new Set([
+        ...Object.keys(before),
+        ...Object.keys(after),
+      ]))
+        if ((before[color] || "") !== (after[color] || ""))
+          enqueueLabel(s, changes, "label-set", color, after[color] || "");
+    }
     s.error = "";
     changes[SYNC_KEY] = s;
     // One storage write contains both the visible mutation and its outgoing record.
@@ -338,6 +372,15 @@ export function createLocalSync(browser, serial) {
         if (!s.pending.some((item) => item.color === color))
           enqueueColor(s, changes, "palette-seed", color);
       s.paletteBootstrapped = true;
+      changes[SYNC_KEY] = s;
+      await storage.set(changes);
+    }
+    if (!s.labelsBootstrapped) {
+      const labels = normaliseColourLabels(await read(COLOUR_LABELS_KEY, {}));
+      for (const [color, label] of Object.entries(labels))
+        if (!s.pending.some((item) => item.labelColor === color))
+          enqueueLabel(s, changes, "label-seed", color, label);
+      s.labelsBootstrapped = true;
       changes[SYNC_KEY] = s;
       await storage.set(changes);
     }
@@ -396,7 +439,7 @@ export function createLocalSync(browser, serial) {
         throw new Error(
           "A pending sync record is missing. Export a backup before repairing local storage.",
         );
-      if (bytes({ protocol: 1, annotationSchema: 3, paletteSchema: 1, organisationSchema: 2, learningSchema: 1, client: s.client, database: s.database, cursor: s.cursor, operations: [...operations, op] }) > 400 * 1024) break;
+      if (bytes({ protocol: 1, annotationSchema: 3, paletteSchema: 1, organisationSchema: 2, learningSchema: 1, labelSchema: 1, client: s.client, database: s.database, cursor: s.cursor, operations: [...operations, op] }) > 400 * 1024) break;
       operations.push(op);
     }
     if (s.pending.length && !operations.length)
@@ -412,6 +455,7 @@ export function createLocalSync(browser, serial) {
     const s = await state();
     const paletteChanges = result.paletteChanges ?? [];
     const organisationChanges = result.organisationChanges ?? [];
+    const labelChanges = result.labelChanges ?? [];
     if (
       !s ||
       s.database !== result.database ||
@@ -420,9 +464,11 @@ export function createLocalSync(browser, serial) {
       !Array.isArray(result.changes) ||
       !Array.isArray(paletteChanges) ||
       !Array.isArray(organisationChanges) ||
+      !Array.isArray(labelChanges) ||
       result.changes.length +
         paletteChanges.length +
-        organisationChanges.length >
+        organisationChanges.length +
+        labelChanges.length >
         5 ||
       JSON.stringify(result.ack) !==
         JSON.stringify(sent.operations.map((op) => op.op))
@@ -492,6 +538,26 @@ export function createLocalSync(browser, serial) {
         else colors.add(item.color);
       }
       changes[SAVED_COLORS_KEY] = [...colors];
+    }
+    if (labelChanges.length) {
+      const labels = normaliseColourLabels(await read(COLOUR_LABELS_KEY, {}));
+      for (const item of labelChanges) {
+        if (
+          typeof item?.color !== "string" ||
+          customColors([item.color])[0] !== item.color ||
+          typeof item.label !== "string" ||
+          item.label.length > 64 ||
+          !Number.isSafeInteger(item.rev) ||
+          item.rev <= 0 ||
+          item.rev > result.cursor
+        )
+          throw new Error("Invalid shared colour name");
+        // A later local rename is durable and is delivered next.
+        if (s.pending.some((p) => p.labelColor === item.color)) continue;
+        if (item.label.trim()) labels[item.color] = item.label;
+        else delete labels[item.color];
+      }
+      changes[COLOUR_LABELS_KEY] = normaliseColourLabels(labels);
     }
     for (const item of organisationChanges) {
       const key = organisationKeys.find(

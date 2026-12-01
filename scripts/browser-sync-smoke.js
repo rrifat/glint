@@ -555,6 +555,39 @@ try {
   console.log(
     "PASS: saved custom colour appears in the other browser; deletion syncs without changing the highlight.",
   );
+  const labelsKey = "glint-colour-labels-v1";
+  const heliumLabels = async () =>
+    (await helium.evaluate(`chrome.storage.local.get(${JSON.stringify(labelsKey)})`))[labelsKey] || {};
+  const zenLabels = async () =>
+    (await zen.evaluate(`browser.storage.local.get(${JSON.stringify(labelsKey)})`))[labelsKey] || {};
+  assert.equal(
+    (await zen.send({ type: "colour-labels", labels: { yellow: "Ideas" } })).ok,
+    true,
+  );
+  for (const browser of [zen, helium])
+    assert.equal((await browser.send({ type: "sync-now" })).status.error, "");
+  assert.equal((await heliumLabels())["#ffd600"], "Ideas");
+  assert.equal(
+    (await helium.send({ type: "colour-labels", labels: { "#ffd600": "Big ideas", blue: "Reference" } })).ok,
+    true,
+  );
+  for (const browser of [helium, zen])
+    assert.equal((await browser.send({ type: "sync-now" })).status.error, "");
+  assert.deepEqual(await zenLabels(), { "#ffd600": "Big ideas", "#2495ff": "Reference" });
+  assert.equal(
+    (await zen.send({ type: "colour-labels", labels: { blue: "" } })).ok,
+    true,
+  );
+  for (const browser of [zen, helium])
+    assert.equal((await browser.send({ type: "sync-now" })).status.error, "");
+  assert.deepEqual(await heliumLabels(), { "#ffd600": "Big ideas" });
+  assert.equal(
+    (await zen.evaluate(`browser.storage.local.get(${JSON.stringify(key)})`))[key][0].color,
+    savedColor,
+  );
+  console.log(
+    "PASS: colour names sync both ways between Zen and Chromium; renames and clears propagate without changing highlights.",
+  );
   const created = await helium.organise({ type: "organisation", action: "create", name: "Cross-browser research", description: "R1 metadata fixture" });
   assert.equal(created.ok, true, JSON.stringify(created));
   const collectionId = created.collection.id;

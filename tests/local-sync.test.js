@@ -947,3 +947,117 @@ test("an old helper cannot receive a sheet seed before capability confirmation; 
   assert.equal(sentLearning, false); assert.match(a.data[SYNC_KEY].error, /study sheets/);
   assert.ok(a.data[SYNC_KEY].pending.length); assert.deepEqual(a.data[key][0].learningSheet, saved.learningSheet);
 });
+
+test(
+  "colour names sync between browsers, shared names win over a late seed, clears propagate and old clients are refused",
+  { skip: !nativeTest },
+  async () => {
+    const { COLOUR_LABELS_KEY } = await import("../src/colour-filter.js");
+    const f = await fixture();
+    const zen = client(f.call, { [COLOUR_LABELS_KEY]: { "#ffd600": "Ideas" } });
+    const helium = client(f.call, {
+      [COLOUR_LABELS_KEY]: { "#ffd600": "Work", "#2495ff": "To try" },
+    });
+    await zen.connect();
+    await zen.sync.run();
+    await helium.connect();
+    await helium.sync.run();
+    await zen.sync.run();
+    // Zen's name was shared first; Helium's later seed adopts it.
+    assert.deepEqual(zen.data[COLOUR_LABELS_KEY], {
+      "#ffd600": "Ideas",
+      "#2495ff": "To try",
+    });
+    assert.deepEqual(helium.data[COLOUR_LABELS_KEY], zen.data[COLOUR_LABELS_KEY]);
+    assert.equal(zen.data[SYNC_KEY].error, "");
+    assert.equal(helium.data[SYNC_KEY].error, "");
+
+    await helium.serial(() =>
+      helium.sync.commit({
+        [COLOUR_LABELS_KEY]: { "#ffd600": "Big ideas", "#abcdef": "Quotes" },
+      }),
+    );
+    await helium.sync.run();
+    await zen.sync.run();
+    assert.deepEqual(zen.data[COLOUR_LABELS_KEY], {
+      "#ffd600": "Big ideas",
+      "#abcdef": "Quotes",
+    });
+
+    // A pending local rename is not overwritten by an older shared name.
+    zen.offline(true);
+    await zen.serial(() =>
+      zen.sync.commit({
+        [COLOUR_LABELS_KEY]: { "#ffd600": "Mine", "#abcdef": "Quotes" },
+      }),
+    );
+    await zen.sync.run();
+    zen.offline(false);
+    await zen.sync.run();
+    await helium.sync.run();
+    assert.equal(helium.data[COLOUR_LABELS_KEY]["#ffd600"], "Mine");
+
+    const old = await f.call({
+      client: "old",
+      cursor: 0,
+      operations: [],
+      annotationSchema: 3,
+      paletteSchema: 1,
+      organisationSchema: 2,
+      learningSchema: 1,
+    });
+    assert.equal(old.ok, false);
+    assert.match(old.error, /colour names/);
+    assert.equal(
+      execFileSync(
+        "sqlite3",
+        [join(f.root, "highlights.sqlite"), "SELECT value FROM meta WHERE key='schema'"],
+        { encoding: "utf8" },
+      ).trim(),
+      "7",
+    );
+    await stat(join(f.root, "highlights.sqlite.before-labels.sqlite"));
+    const invalid = await f.call({
+      client: "new",
+      cursor: 0,
+      annotationSchema: 3,
+      paletteSchema: 1,
+      organisationSchema: 2,
+      learningSchema: 1,
+      labelSchema: 1,
+      operations: [{ op: "bad", kind: "label-set", color: "#FFD600", label: "x" }],
+    });
+    assert.equal(invalid.ok, false);
+  },
+);
+
+test("colour names stay pending when an older helper lacks colour-name support", async () => {
+  const { COLOUR_LABELS_KEY } = await import("../src/colour-filter.js");
+  let sent = false;
+  const a = client(
+    async (message) => {
+      if (message.operations.some((op) => op.kind.startsWith("label-"))) sent = true;
+      return {
+        ok: true,
+        protocol: 1,
+        annotationSchema: 3,
+        paletteSchema: 1,
+        organisationSchema: 2,
+        learningSchema: 1,
+        database: "old-helper",
+        ack: message.operations.map((op) => op.op),
+        cursor: 0,
+        changes: [],
+        conflictCount: 0,
+        more: false,
+      };
+    },
+    { [COLOUR_LABELS_KEY]: { "#ffd600": "Ideas" } },
+  );
+  await a.connect();
+  await a.sync.run();
+  assert.equal(sent, false, "label operations wait for a capable helper");
+  assert.match((await a.sync.status()).error, /sync colour names/);
+  assert.equal((await a.sync.status()).pending, 1);
+  assert.deepEqual(a.data[COLOUR_LABELS_KEY], { "#ffd600": "Ideas" });
+});

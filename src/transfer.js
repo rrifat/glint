@@ -9,6 +9,7 @@ import {
   membershipId,
 } from "./organisation-data.js";
 import { isColor } from "./colors.js";
+import { COLOUR_LABELS_KEY, normaliseColourLabels } from "./colour-filter.js";
 import { keyFor, LIBRARY_KEY, summarize } from "./storage.js";
 import { normalizeAnnotation } from "./identity-migration.js";
 import { needsSourceSchema, validSource } from "./sources.js";
@@ -34,8 +35,11 @@ export function createBackup(data) {
     (data[REVIEW_EVENTS_KEY] || []).some((e) =>
       references.has(JSON.stringify([e.conversation, e.highlightId])),
     );
+  const colourLabels = normaliseColourLabels(data[COLOUR_LABELS_KEY]);
   return {
     format: FORMAT,
+    // Optional at every version; older Glint releases ignore it.
+    ...(Object.keys(colourLabels).length ? { colourLabels } : {}),
     ...(organisation ? { collections, memberships } : {}),
     // Older Glint versions must not discard the conservative recovery policy.
     ...(annotations.some((row) => row.review || row.learningSheet) ||
@@ -74,6 +78,13 @@ export function validateBackup(backup) {
     !Array.isArray(backup.annotations)
   )
     throw new Error("Choose a Glint JSON backup (version 1–6).");
+  if (
+    backup.colourLabels !== undefined &&
+    (!backup.colourLabels ||
+      typeof backup.colourLabels !== "object" ||
+      Array.isArray(backup.colourLabels))
+  )
+    throw new Error("The backup's colour names are invalid. Nothing was imported.");
   if (
     backup.version < 4 &&
     (backup.collections !== undefined || backup.memberships !== undefined)
@@ -290,6 +301,17 @@ export async function importChanges(backup, readAll) {
     if (existing.length !== (data[REVIEW_EVENTS_KEY] || []).length)
       changes[REVIEW_EVENTS_KEY] = existing;
   }
+  // Names already set in this browser win; the backup only fills gaps.
+  const labels = normaliseColourLabels(data[COLOUR_LABELS_KEY]);
+  let labelsAdded = 0;
+  for (const [colour, label] of Object.entries(
+    normaliseColourLabels(backup.colourLabels),
+  ))
+    if (!labels[colour] && Object.keys(labels).length < 128) {
+      labels[colour] = label;
+      labelsAdded++;
+    }
+  if (labelsAdded) changes[COLOUR_LABELS_KEY] = labels;
   let collectionsAdded = 0,
     membershipsAdded = 0;
   if (backup.version >= 4) {
@@ -342,7 +364,14 @@ export async function importChanges(backup, readAll) {
       .filter(([key]) => key.startsWith("annotations:"))
       .map(([key, rows]) => summarize(key.slice("annotations:".length), rows))
       .filter(Boolean);
-  return { changes, added, skipped, collectionsAdded, membershipsAdded };
+  return {
+    changes,
+    added,
+    skipped,
+    collectionsAdded,
+    membershipsAdded,
+    labelsAdded,
+  };
 }
 
 const markdown = (text) =>
