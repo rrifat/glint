@@ -218,3 +218,66 @@ test("captureAnchor extracts exact text and surrounding context", () => {
     h.close();
   }
 });
+
+// RMIT's project finder (an embedded Caspio app) shows every project at the
+// same URL, so all its highlights share one page identity. Projects share the
+// platform name and much of the text around it.
+const project = ({ title, leader, extra = "", codes }) =>
+  `<section><h2>${title}</h2><p><b>Project Team/Leader:</b> ${leader}</p>${extra}` +
+  `<p><b>Enabling Capability Platform</b> <span>Sustainable Technologies and Systems Platform</span></p>` +
+  `<p><b>FoR Code(s):</b> ${codes}</p></section>`;
+const solar = {
+  title: "Distributed trust AI for solar energy sustainability",
+  leader: "Fengling Han, Feng Xia",
+  extra: "<p><b>Funded Project:</b> Yes</p>",
+  codes: "400804 Electrical energy storage 50% 460803 Collaborative and social computing 30%",
+};
+const privacy = {
+  title: "Privacy-Preserving Machine Learning",
+  leader: "Fengling Han, Huo Chong Ling (RMIT Vietnam)",
+  codes: "460403 Data security and protection 330204 Building information modelling",
+};
+// Same leaders and funding line as solar, so the text before the platform name
+// is identical; only the title and codes differ.
+const twin = {
+  ...solar,
+  title: "Federated energy forecasting for microgrids",
+  codes: "400803 Electrical energy generation 40% 460207 Modelling and simulation 60%",
+};
+
+test("page highlights restore only in their own project at a shared URL, tolerating an edit on one side", async () => {
+  const { captureContext } = await import("../src/context-capture.js");
+  const h = makeEngine(project(solar));
+  try {
+    const phrase = h.doc.querySelector("span");
+    const range = rangeOver(phrase);
+    const anchor = h.engine.captureAnchor(h.doc.body, range);
+    const context = captureContext({ root: h.doc.body, range, scope: "page", exclude: "" });
+    assert.equal(context.heading, solar.title);
+    const row = { id: "solar", scope: "page", color: "yellow", anchor, context };
+    h.state.annotations = [row];
+    const show = (...projects) => {
+      h.doc.body.innerHTML = projects.map(project).join("");
+      h.engine.restore(h.doc.body);
+      const range = h.state.ranges.get("solar");
+      return range ? range.startContainer.parentElement.closest("section").querySelector("h2").textContent : null;
+    };
+
+    assert.equal(show(privacy), null, "a different project is never highlighted");
+    assert.equal(show(solar), solar.title, "the original project is highlighted");
+    assert.equal(show(privacy, solar), solar.title, "the right project among several");
+    // RMIT later added a closing date just before the platform line.
+    const edited = { ...solar, extra: solar.extra + "<p><b>Closing date:</b> 28/02/2030</p>" };
+    assert.equal(show(edited), solar.title, "an edit on one side keeps the highlight");
+    assert.equal(show(twin), null, "identical text before it, but a different project");
+    assert.equal(show(twin, solar), solar.title);
+    assert.equal(show(solar, solar), null, "two identical copies are ambiguous");
+
+    // Older highlights without a saved heading need both sides to match.
+    row.context = undefined;
+    assert.equal(show(edited), null);
+    assert.equal(show(solar), solar.title);
+  } finally {
+    h.close();
+  }
+});

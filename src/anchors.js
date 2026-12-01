@@ -124,6 +124,45 @@ export function contextMatch(text, { exact, prefix = "", suffix = "" }) {
   }
   return match || { status: foundQuote ? "context-changed" : "missing" };
 }
+// Page-wide records have no message identity, and a page may show different
+// content at one URL. Accept an occurrence whose saved text matches on both
+// sides; or on one distinctive side when sameSection(start, end) confirms it
+// sits under the same heading as the original, so an edit on the other side
+// does not hide the highlight. Duplicates at the best level are ambiguous.
+const significant = (text) => text.replace(/\s/gu, "").length;
+export function pageMatch(
+  text,
+  { exact, prefix = "", suffix = "" },
+  sameSection = () => false,
+) {
+  if (!exact) return { status: "missing" };
+  let best = 0,
+    match = null,
+    tie = false,
+    found = false;
+  for (
+    let start = text.indexOf(exact);
+    start !== -1;
+    start = text.indexOf(exact, start + 1)
+  ) {
+    found = true;
+    const end = start + exact.length;
+    const before =
+      significant(prefix) >= 16 &&
+      contextSideMatches(text, start - 1, prefix, -1);
+    const after =
+      significant(suffix) >= 16 && contextSideMatches(text, end, suffix, 1);
+    const both =
+      contextSideMatches(text, start - 1, prefix, -1) &&
+      contextSideMatches(text, end, suffix, 1);
+    const score = both ? 2 : (before || after) && sameSection(start, end) ? 1 : 0;
+    if (!score || score < best) continue;
+    if (score === best) tie = true;
+    else [best, match, tie] = [score, { status: "matched", start, end }, false];
+  }
+  if (tie) return { status: "ambiguous" };
+  return match || { status: found ? "context-changed" : "missing" };
+}
 export function rangeFromMatch(root, index, match) {
   if (!match) return null;
   const first = index.nodes.find((e) => e.start + e.node.length > match.start);

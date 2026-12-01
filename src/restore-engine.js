@@ -3,10 +3,12 @@ import {
   createAnchor,
   resolveAnchor,
   contextMatch,
+  pageMatch,
   textIndex,
   rangeFromMatch,
 } from "./anchors.js";
 import { recoveryMatch } from "./recovery.js";
+import { pageHeading } from "./context-capture.js";
 import { legacySource } from "./sources.js";
 import {
   COLORS,
@@ -163,14 +165,37 @@ export function createRestoreEngine(state, environment = {}) {
         : id
           ? [...(state.byMessage.get(id) || [])]
           : [];
+    // Page-wide records have no message identity to scope them, and a page's
+    // URL may stay the same while its content changes (single-page apps,
+    // embedded search results). Never restore at the best remaining
+    // occurrence: see pageMatch. One temporary index serves the whole batch.
+    let pageIndex = null;
     for (const a of candidates) {
       if (a.recovery || a.scope === "document" || legacySource(a)) continue;
       if (a.scope !== "message" && root !== doc.body) continue;
-      const range = resolveAnchor(
-        root,
-        a.anchor,
-        state.adapter.previewSelector,
-      );
+      let range;
+      if (a.scope === "message")
+        range = resolveAnchor(root, a.anchor, state.adapter.previewSelector);
+      else {
+        pageIndex ??= textIndex(root, state.adapter.previewSelector);
+        const heading = a.context?.heading;
+        const match = pageMatch(
+          pageIndex.text,
+          a.anchor,
+          (start, end) =>
+            !!heading &&
+            pageHeading(
+              root,
+              rangeFromMatch(root, pageIndex, { start, end }),
+              state.adapter.previewSelector,
+            ) === heading,
+        );
+        range = rangeFromMatch(
+          root,
+          pageIndex,
+          match.status === "matched" ? match : null,
+        );
+      }
       if (range) state.ranges.set(a.id, range);
       else if (
         state.ranges.get(a.id)?.startContainer &&

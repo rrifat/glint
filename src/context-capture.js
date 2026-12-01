@@ -36,6 +36,44 @@ function boundedText(node, limit, extra) {
   }
   return { text: result.trim(), truncated: false };
 }
+// The readable paragraph before/after a range and the last heading above it.
+function neighbours(container, range, exclude) {
+  let before, after, heading;
+  for (const node of container.querySelectorAll(
+    `${paragraphs},h1,h2,h3,h4,h5,h6`,
+  )) {
+    if (!readable(node, container, exclude)) continue;
+    const position = node.ownerDocument.createRange();
+    position.selectNodeContents(node);
+    if (position.compareBoundaryPoints(1, range) <= 0) {
+      if (/^H[1-6]$/.test(node.tagName)) heading = node;
+      else before = node;
+    } else if (
+      !after &&
+      position.compareBoundaryPoints(3, range) >= 0 &&
+      !/^H[1-6]$/.test(node.tagName)
+    )
+      after = node;
+  }
+  return { before, after, heading };
+}
+const pageContainer = (root, range) => {
+  const start =
+    range.startContainer.nodeType === 1
+      ? range.startContainer
+      : range.startContainer.parentElement;
+  return start?.closest("article,main") || root;
+};
+// The heading a page-scope snapshot would record for this range, so restoration
+// can check that a candidate sits in the same section as the original.
+export function pageHeading(root, range, exclude = "") {
+  try {
+    const { heading } = neighbours(pageContainer(root, range), range, exclude);
+    return heading ? boundedText(heading, 1000, exclude).text : "";
+  } catch {
+    return "";
+  }
+}
 export function captureContext({
   root,
   range,
@@ -61,8 +99,7 @@ export function captureContext({
       range.startContainer.nodeType === 1
         ? range.startContainer
         : range.startContainer.parentElement;
-    const container =
-      scope === "page" ? start.closest("article,main") || root : root;
+    const container = scope === "page" ? pageContainer(root, range) : root;
     if (
       !container.contains(range.endContainer) ||
       !readable(start, container, exclude)
@@ -74,23 +111,7 @@ export function captureContext({
       if (value.text) snapshot[field] = value.text;
       if (value.truncated) snapshot.truncated.push(field);
     };
-    let before, after, heading;
-    for (const node of container.querySelectorAll(
-      `${paragraphs},h1,h2,h3,h4,h5,h6`,
-    )) {
-      if (!readable(node, container, exclude)) continue;
-      const position = node.ownerDocument.createRange();
-      position.selectNodeContents(node);
-      if (position.compareBoundaryPoints(1, range) <= 0) {
-        if (/^H[1-6]$/.test(node.tagName)) heading = node;
-        else before = node;
-      } else if (
-        !after &&
-        position.compareBoundaryPoints(3, range) >= 0 &&
-        !/^H[1-6]$/.test(node.tagName)
-      )
-        after = node;
-    }
+    const { before, after, heading } = neighbours(container, range, exclude);
     add("heading", heading);
     add("before", before);
     add("after", after);
