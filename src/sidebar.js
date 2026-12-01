@@ -7,6 +7,7 @@ import {
   keyFor,
   readConversation,
   loadConversation,
+  highlightsChanged,
   LIBRARY_KEY,
 } from "./storage.js";
 import { element, reconcile, website, makeList } from "./sidebar-ui.js";
@@ -727,7 +728,8 @@ browser.storage.onChanged.addListener((changes, area) => {
     void topics.refresh();
   if (changes[SYNC_KEY]) renderSync(changes[SYNC_KEY].newValue);
   if (changes[SAVED_COLORS_KEY]) scheduleRefresh();
-  if (changes[keyFor(state.conversation)]) scheduleRefresh();
+  const own = changes[keyFor(state.conversation)];
+  if (own && highlightsChanged(own)) scheduleRefresh();
   else if (
     library.open &&
     (changes[LIBRARY_KEY] ||

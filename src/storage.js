@@ -36,3 +36,19 @@ export async function loadConversation(conversation, url, title = "") {
     throw new Error(result?.error || "Could not load highlights.");
   return result.rows;
 }
+
+// The background refreshes url/title/originalUrl whenever a page loads. Two
+// tabs on one conversation with different URLs or titles (split view, a
+// #fragment, "(1) Title") would otherwise reload each other forever, each
+// reload writing its own metadata back. Only real highlight changes count.
+export function highlightsChanged(change) {
+  const before = change?.oldValue,
+    after = change?.newValue;
+  if (!Array.isArray(before) || !Array.isArray(after)) return true;
+  if (before.length !== after.length) return true;
+  const content = (row) => {
+    const { url: _url, title: _title, originalUrl: _originalUrl, ...rest } = row;
+    return JSON.stringify(rest);
+  };
+  return before.some((row, index) => content(row) !== content(after[index]));
+}

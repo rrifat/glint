@@ -6,7 +6,7 @@ import { createRestoreEngine } from "./restore-engine.js";
 import { createSelectionToolbox } from "./selection-toolbox.js";
 const recoveryDocument = crypto.randomUUID();
 const recoveryStatuses = new Map();
-import { keyFor, loadConversation } from "./storage.js";
+import { keyFor, loadConversation, highlightsChanged } from "./storage.js";
 import { isColor } from "./colors.js";
 
 let adapter = adapterFor();
@@ -467,7 +467,8 @@ observer.observe(document.body, {
 });
 browser.storage.onChanged.addListener((changes, area) => {
   if (!extensionActive || area !== "local") return;
-  if (changes[keyFor(conversation)]) void reload().catch(reportError);
+  const own = changes[keyFor(conversation)];
+  if (own && highlightsChanged(own)) void reload().catch(reportError);
   if (
     (changes[SAVED_COLORS_KEY] || changes[PINNED_COLORS_KEY]) &&
     toolbox.isVisible()
