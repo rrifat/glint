@@ -11,7 +11,7 @@ const code = (
   await build({
     stdin: {
       contents:
-        'import { makeReview } from "./src/review-ui.js"; import { requireBackgroundFeature } from "./src/background-features.js"; Object.assign(globalThis,{makeReview,requireBackgroundFeature});',
+        'import { requireBackgroundFeature } from "./src/background-features.js"; Object.assign(globalThis,{requireBackgroundFeature});',
       resolveDir: process.cwd(),
     },
     bundle: true,
@@ -166,40 +166,6 @@ test("an older background is detected before saving; saving a note leaves earlie
     assert.equal(f.data[`annotations:${conversation}`][0].note, "New note");
     assert.equal(f.data[`annotations:${conversation}`][0].review.enabled, true);
     assert.deepEqual(f.data[MEMBERSHIPS_KEY], before);
-  } finally {
-    w.close();
-  }
-});
-
-test("Review later detects an older background before writing and can retry after reload", async () => {
-  const f = fixture(),
-    dom = f.open(),
-    w = dom.window,
-    errors = [];
-  try {
-    const review = w.makeReview({
-      showError: (error) => errors.push(error.message),
-      jump() {},
-    });
-    w.document.body.append(review.node);
-    review.show(true);
-    await settle();
-    const enable = [...review.node.querySelectorAll("button")].find(
-      (button) => button.textContent === "Review later",
-    );
-    enable.click();
-    await settle();
-    assert.match(errors[0], /Reload the extension/);
-    assert.equal(
-      f.calls.some((msg) => msg.type === "review"),
-      false,
-    );
-    assert.equal(f.data[`annotations:${conversation}`][0].review, undefined);
-    assert.equal(enable.disabled, false);
-    f.update();
-    enable.click();
-    await settle();
-    assert.equal(f.data[`annotations:${conversation}`][0].review.enabled, true);
   } finally {
     w.close();
   }

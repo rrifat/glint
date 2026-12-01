@@ -1,37 +1,35 @@
-import { makeReview } from "./review-ui.js";
-import { REVIEW_EVENTS_KEY } from "./review-data.js";
 import { makeReuse } from "./selected-reuse.js";
-import { makeColourBrowser } from "./colour-browser.js";
+import { makeColourNames } from "./colour-names.js";
+import { makeLibrary } from "./library-view.js";
 import {
   keyFor,
-  readConversation,
   loadConversation,
   highlightsChanged,
   LIBRARY_KEY,
 } from "./storage.js";
-import { element, reconcile, website, makeList } from "./sidebar-ui.js";
+import { element, website, makeList, makeMenu } from "./sidebar-ui.js";
 import { browser } from "./browser.js";
 import { makeRecovery } from "./recovery-ui.js";
 import { makeSearch } from "./sidebar-search.js";
 import { SYNC_KEY } from "./local-sync.js";
 import { SAVED_COLORS_KEY } from "./saved-colors.js";
 import { makeColourFilter } from "./colour-filter-ui.js";
+import { colorValue } from "./colors.js";
 import {
   COLOUR_LABELS_KEY,
-  summaryCount,
   inScope,
+  colourTitle,
 } from "./colour-filter.js";
 
 const app = document.getElementById("app");
-const isPopup = location.search === "?popup";
 const query = new URLSearchParams(location.search);
+const isPopup = query.has("popup");
 const editorTab = /^\d+$/.test(query.get("tab") || "")
   ? Number(query.get("tab"))
   : null;
 if (isPopup) document.body.classList.add("popup");
 let state = { conversation: "", tabId: null, windowId: null };
 let refreshVersion = 0,
-  libraryVersion = 0,
   refreshTimer;
 const drafts = new Map();
 const reuse = makeReuse({ showError, deleteHighlights });
@@ -47,150 +45,77 @@ const handlers = {
   organisationSaved: async () => {
     await refresh();
     search.refresh();
-    await colours.refresh();
+    void library.refresh();
   },
 };
-let activeView = "sources",
+// "page" or "library"; a panel ("names" or "link") temporarily covers both.
+let activeView = "page",
+  panel = null,
   archiveFilter = "active";
-const header = element("header");
-const top = element("div", { className: "header-top" });
-top.append(element("span", { className: "eyebrow", text: "GLINT" }));
-if (
+
+async function openPage(file) {
+  try {
+    await browser.tabs.create({ url: browser.runtime.getURL(file) });
+    if (isPopup) window.close();
+  } catch (error) {
+    showError(error);
+  }
+}
+const panels = browser.sidebarAction || browser.sidePanel;
+const canTogglePanel = !!(
   browser.sidebarAction ||
   (isPopup ? browser.sidePanel?.open : browser.sidePanel?.close)
-) {
-  top.append(
-    element("button", {
-      className: "panel-button",
-      text: isPopup ? "Open sidebar" : "Close sidebar",
-      on: {
-        click: () => {
-          try {
-            const panels = browser.sidebarAction || browser.sidePanel;
-            // Firefox sidebarAction.open/close take no arguments. Chromium's
-            // sidePanel API needs a window context for both operations.
-            const action = browser.sidebarAction
-              ? isPopup
-                ? panels.open()
-                : panels.close()
-              : isPopup
-                ? panels.open({ windowId: state.windowId })
-                : panels.close({ windowId: state.windowId });
-            action
-              .then(() => {
-                if (isPopup) window.close();
-              })
-              .catch(showError);
-          } catch (error) {
-            showError(error);
-          }
-        },
-      },
-    }),
-  );
+);
+function togglePanel() {
+  try {
+    // Firefox sidebarAction.open/close take no arguments. Chromium's
+    // sidePanel API needs a window context for both operations.
+    const action = browser.sidebarAction
+      ? isPopup
+        ? panels.open()
+        : panels.close()
+      : isPopup
+        ? panels.open({ windowId: state.windowId })
+        : panels.close({ windowId: state.windowId });
+    action
+      .then(() => {
+        if (isPopup) window.close();
+      })
+      .catch(showError);
+  } catch (error) {
+    showError(error);
+  }
 }
-header.append(
-  top,
-  element("h1", { text: "Your highlights" }),
-  element("p", { className: "intro", text: "Keep what catches your eye." }),
-);
-const content = element("main", { className: "content" });
-const notice = element("p", {
-  className: "notice",
-  attrs: { role: "status", hidden: "" },
+
+// Header: Glint, search and a menu for everything that is not browsing.
+const header = element("header", { className: "app-header" });
+const brand = element("span", { className: "brand" });
+brand.innerHTML =
+  '<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><rect x="1" y="5" width="16" height="8" rx="2" fill="#ffd600"/><path d="M4 9h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+brand.append(element("span", { text: "Glint" }));
+const syncStatus = element("p", {
+  className: "sync-status",
+  attrs: { role: "status" },
 });
-const current = element("section", { className: "current" });
-const currentHeading = element("h2", { text: "Current conversation" });
-const currentCount = element("span", { className: "count" });
-currentHeading.append(currentCount);
-const source = element("p", { className: "website-name" });
-const title = element("p", { className: "page-title" });
-const empty = element("div", {
-  className: "empty",
-  text: "Select a passage to keep it here.",
-});
-empty.append(
-  element("small", { text: "Pick a colour, or press Alt + Shift + H." }),
-);
-let currentList = makeList({ ...handlers, current: true });
-current.append(currentHeading, source, title, empty, currentList.node);
-const library = element("details", { className: "library" });
-const librarySummary = element("summary", { text: "Saved websites" });
-const libraryBody = element("div");
-library.append(librarySummary, libraryBody);
-const navigation = element("nav", {
-  className: "view-navigation",
-  attrs: { "aria-label": "Highlight views" },
-});
-const sourceButton = element("button", {
-  text: "Sources",
-  attrs: { "aria-pressed": "true" },
-});
-const reviewButton = element("button", {
-  text: "Review",
-  attrs: { "aria-pressed": "false" },
-});
-const review = makeReview({ showError, jump });
-const coloursButton = element("button", {
-  text: "Colours",
-  attrs: { "aria-pressed": "false" },
-});
-const archiveSelect = element("select", {
-  attrs: { "aria-label": "Archive filter" },
-});
-for (const [value, text] of [
-  ["active", "Active highlights"],
-  ["archived", "Archived highlights"],
-  ["all", "All highlights"],
-])
-  archiveSelect.append(element("option", { text, attrs: { value } }));
-navigation.append(sourceButton, coloursButton, reviewButton);
-const colours = makeColourBrowser({
-  handlers,
-  showError,
-  labels: () => colourFilter.labels(),
-  onSelect(colour) {
-    colourFilter.set(colour);
+const headerMenu = makeMenu("More options", [
+  { text: "Colour names", action: () => openPanel("names") },
+  {
+    text: "Link saved highlights to this page",
+    action: () => openPanel("link"),
   },
-});
-function renderView() {
-  document.body.dataset.view = activeView;
-  current.hidden = activeView !== "sources" || search.active();
-  library.hidden = activeView !== "sources" || search.active();
-  colours.node.hidden = activeView !== "colours" || search.active();
-  review.node.hidden = activeView !== "review";
-  search.node.hidden = colourFilter.node.hidden = activeView === "review";
-  reviewButton.setAttribute("aria-pressed", String(activeView === "review"));
-  sourceButton.setAttribute("aria-pressed", String(activeView === "sources"));
-  coloursButton.setAttribute("aria-pressed", String(activeView === "colours"));
-  reuse.refresh();
-}
-sourceButton.addEventListener("click", () => {
-  activeView = "sources";
-  review.show(false);
-  colours.show(false);
-  search.refresh();
-  renderView();
-});
-coloursButton.addEventListener("click", () => {
-  activeView = "colours";
-  review.show(false);
-  colours.show(true);
-  search.refresh();
-  renderView();
-});
-reviewButton.addEventListener("click", () => {
-  activeView = "review";
-  colours.show(false);
-  review.show(true);
-  renderView();
-});
-archiveSelect.addEventListener("change", () => {
-  archiveFilter = archiveSelect.value;
-  colours.setArchive(archiveFilter);
-  scheduleRefresh();
-  search.refresh();
-});
+  {
+    text: "Export & transfer",
+    action: () =>
+      void openPage(
+        `transfer.html?conversation=${encodeURIComponent(state.conversation)}`,
+      ),
+  },
+  { text: "Sync on this Mac", action: () => void openPage("sync.html") },
+  ...(canTogglePanel && !isPopup
+    ? [{ text: "Close sidebar", className: "panel-button", action: togglePanel }]
+    : []),
+]);
+
 const search = makeSearch({
   browser,
   handlers,
@@ -203,70 +128,140 @@ const search = makeSearch({
     return (row) => inScope(row, scope);
   },
 });
+header.append(brand, search.field, headerMenu.node);
+
+// Views: this page and the whole library.
+const navigation = element("nav", {
+  className: "view-navigation",
+  attrs: { "aria-label": "Highlight views" },
+});
+const pageButton = element("button", {
+  text: "This page",
+  attrs: { type: "button", "aria-pressed": "true" },
+});
+const libraryButton = element("button", {
+  text: "Library",
+  attrs: { type: "button", "aria-pressed": "false" },
+});
+navigation.append(pageButton, libraryButton);
+
 const colourFilter = makeColourFilter({
-  archiveSelect,
   showError,
   onChange(colour) {
-    colours.setColour(colour);
+    library.setColour(colour);
     search.refresh();
     scheduleRefresh();
   },
-  onLabels() {
-    if (currentList.node.querySelector(".highlight-card") || library.open) scheduleRefresh();
+  onArchive(value) {
+    archiveFilter = value;
+    library.setArchive(value);
+    colourNames.setArchive(value);
     search.refresh();
-    void colours.refresh();
+    scheduleRefresh();
+  },
+  // Names arrived: redraw only what is already showing.
+  onLabels() {
+    if (
+      currentList.node.querySelector(".highlight-card") ||
+      groups.childElementCount
+    )
+      scheduleRefresh();
+    search.refresh();
+    void library.refresh();
   },
 });
-const sites = new Map();
-const conversations = new Map();
-let summaries = [];
-library.addEventListener("toggle", () => {
-  if (library.open) void refreshLibrary();
-  else {
-    ++libraryVersion;
-    summaries = [];
-    sites.clear();
-    conversations.clear();
-    libraryBody.replaceChildren();
-  }
-});
-const transfer = element("button", {
-  className: "show-more",
-  text: "Export & transfer",
-  on: {
-    click: async () => {
-      try {
-        await browser.tabs.create({
-          url: browser.runtime.getURL(
-            `transfer.html?conversation=${encodeURIComponent(state.conversation)}`,
-          ),
-        });
-        if (isPopup) window.close();
-      } catch (error) {
-        showError(error);
-      }
-    },
+let pageCounts = { counts: new Map(), total: 0 };
+const library = makeLibrary({
+  handlers,
+  showError,
+  labels: () => colourFilter.labels(),
+  onCounts(counts, total) {
+    if (activeView === "library") colourFilter.setCounts(counts, total);
   },
+});
+const colourNames = makeColourNames({
+  showError,
+  labels: () => colourFilter.labels(),
+  onSelect(colour) {
+    closePanel();
+    colourFilter.set(colour);
+  },
+  onClose: () => closePanel(),
 });
 const recovery = makeRecovery({ showError, refresh });
-const syncButton = element("button", {
-  className: "show-more",
-  text: "Sync on this Mac",
-  on: {
-    click: async () => {
-      try {
-        await browser.tabs.create({ url: browser.runtime.getURL("sync.html") });
-        if (isPopup) window.close();
-      } catch (error) {
-        showError(error);
-      }
-    },
-  },
+
+const content = element("main", { className: "content" });
+const notice = element("p", {
+  className: "notice",
+  attrs: { role: "status", hidden: "" },
 });
-const syncStatus = element("p", {
-  className: "muted",
-  attrs: { role: "status" },
-});
+const current = element("section", { className: "current" });
+const pageHeading = element("div", { className: "view-heading" });
+const source = element("p", { className: "view-site website-name" });
+const title = element("h2", { className: "view-title page-title" });
+const currentCount = element("p", { className: "view-count count" });
+const pageTitles = element("div");
+pageTitles.append(source, title);
+pageHeading.append(pageTitles, currentCount);
+const empty = element("div", { className: "empty" });
+let currentList = makeList({ ...handlers, current: true });
+// The popup is a quick glance: this page's highlights grouped by colour.
+const groups = element("div", { className: "colour-groups" });
+current.append(pageHeading, empty, isPopup ? groups : currentList.node);
+
+const linkPanel = element("section", { className: "link-panel" });
+const linkHead = element("div", { className: "panel-head" });
+linkHead.append(
+  element("h2", { text: "Link saved highlights" }),
+  element("button", {
+    className: "primary",
+    text: "Done",
+    on: { click: () => closePanel() },
+  }),
+);
+linkPanel.append(linkHead, recovery.node);
+linkPanel.hidden = true;
+
+function openPanel(name) {
+  panel = name;
+  colourNames.show(name === "names");
+  if (name === "link") recovery.node.open = true;
+  renderView();
+}
+function closePanel() {
+  panel = null;
+  colourNames.show(false);
+  renderView();
+}
+let libraryShown = false;
+function renderView() {
+  document.body.dataset.view = activeView;
+  const searching = search.active();
+  const browsing = !searching && !panel;
+  current.hidden = !browsing || activeView !== "page";
+  const showLibrary = browsing && activeView === "library";
+  if (showLibrary !== libraryShown) {
+    libraryShown = showLibrary;
+    library.show(showLibrary);
+  }
+  linkPanel.hidden = panel !== "link";
+  navigation.hidden = colourFilter.node.hidden = !!panel;
+  pageButton.setAttribute("aria-pressed", String(activeView === "page"));
+  libraryButton.setAttribute("aria-pressed", String(activeView === "library"));
+  if (activeView === "page")
+    colourFilter.setCounts(pageCounts.counts, pageCounts.total);
+  reuse.refresh();
+}
+function selectView(view) {
+  activeView = view;
+  panel = null;
+  colourNames.show(false);
+  search.refresh();
+  renderView();
+}
+pageButton.addEventListener("click", () => selectView("page"));
+libraryButton.addEventListener("click", () => selectView("library"));
+
 function renderSync(s) {
   syncStatus.textContent = !s?.enabled
     ? ""
@@ -286,25 +281,77 @@ void browser.storage.local
   .catch(showError);
 if (browser.runtime.getURL)
   void browser.runtime.sendMessage({ type: "sync-now" }).catch(showError);
+
+const footer = element("footer", { className: "popup-footer" });
+if (isPopup) {
+  if (canTogglePanel)
+    footer.append(
+      element("button", {
+        className: "primary panel-button",
+        text: "Open sidebar",
+        on: { click: togglePanel },
+      }),
+    );
+  footer.append(
+    element("button", {
+      text: "Library",
+      on: { click: () => selectView("library") },
+    }),
+  );
+}
 content.append(
   notice,
   navigation,
   colourFilter.node,
   search.node,
-  reuse.node,
-  colours.node,
-  review.node,
+  colourNames.node,
+  linkPanel,
   current,
-  library,
-  recovery.node,
-  transfer,
-  syncButton,
+  library.node,
   syncStatus,
 );
-app.append(header, content);
+app.append(header, content, reuse.node, ...(isPopup ? [footer] : []));
 function showError(error) {
   notice.textContent = error.message || String(error);
   notice.hidden = false;
+}
+function renderGroups(rows) {
+  const byColour = new Map();
+  for (const row of rows) {
+    const colour = colorValue(row.color);
+    if (!byColour.has(colour)) byColour.set(colour, []);
+    byColour.get(colour).push(row);
+  }
+  groups.replaceChildren(
+    ...[...byColour]
+      .sort(([, a], [, b]) => b.length - a.length)
+      .map(([colour, items]) => {
+        const section = element("section", { className: "colour-group" });
+        section.style.setProperty("--accent", colour);
+        const heading = element("h3", { className: "colour-group-name" });
+        heading.append(
+          element("span", { text: colourTitle(colour, colourFilter.labels()) }),
+          element("span", { className: "chip-count", text: String(items.length) }),
+        );
+        section.append(
+          heading,
+          ...items
+            .sort((a, b) => b.createdAt - a.createdAt)
+            .map((row) => {
+              const item = element("button", {
+                className: "quote group-quote",
+                attrs: { type: "button", title: "Go to passage" },
+                on: { click: () => void jump(row) },
+              });
+              item.append(
+                element("span", { className: "quote-mark", text: row.anchor.exact }),
+              );
+              return item;
+            }),
+        );
+        return section;
+      }),
+  );
 }
 
 async function refresh() {
@@ -334,13 +381,21 @@ async function refresh() {
       inScope(row, { archive: archiveFilter, colour: colourFilter.value() }),
     );
     if (version !== refreshVersion) return;
-    colourFilter.updateRows(allRows);
+    const counts = new Map();
+    let total = 0;
+    for (const row of allRows) {
+      if (!inScope(row, { archive: archiveFilter })) continue;
+      total++;
+      const colour = colorValue(row.color);
+      counts.set(colour, (counts.get(colour) || 0) + 1);
+    }
+    pageCounts = { counts, total };
     recovery.setTarget(
       context && context.supported !== false && /^https?:\/\//.test(tab.url)
         ? { tabId: tab.id, url: tab.url, conversation: context.conversation }
         : null,
     );
-    if (state.conversation !== context?.conversation) {
+    if (state.conversation !== context?.conversation && !isPopup) {
       currentList.dispose();
       currentList.node.remove();
       currentList = makeList({ ...handlers, current: true });
@@ -356,9 +411,11 @@ async function refresh() {
     title.textContent =
       context?.title || tab?.title || "Open a web page to get started";
     title.title = title.textContent;
-    currentCount.textContent = String(rows.length);
+    currentCount.textContent = `${rows.length} ${rows.length === 1 ? "highlight" : "highlights"}`;
+    pageButton.textContent = rows.length ? `This page · ${rows.length}` : "This page";
     empty.hidden = rows.length > 0;
-    currentList.update(
+    if (isPopup) renderGroups(rows);
+    else currentList.update(
       rows.map((row) => ({
         ...row,
         sourceStatus: context?.sourceStatuses?.[row.id],
@@ -372,171 +429,19 @@ async function refresh() {
         "Highlights are unavailable on this page. Open a regular website to get started.";
     } else if (!rows.length) {
       empty.textContent = colourFilter.value()
-        ? "No highlights match this colour in the current conversation. Choose All colours to see the other highlights."
-        : archiveFilter !== "active" ? "No highlights match this view in the current conversation."
+        ? "No highlights match this colour on this page. Choose All to see the others."
+        : archiveFilter !== "active" ? "Nothing archived on this page."
           : "Select a passage to keep it here.";
       if (!colourFilter.value() && archiveFilter === "active") empty.append(
         element("small", { text: "Pick a colour, or press Alt + Shift + H." }),
       );
     }
-    if (library.open) await refreshLibrary();
     renderView();
   } catch (error) {
     if (version === refreshVersion) showError(error);
   }
 }
 
-function conversationView(summary) {
-  const node = element("details", { className: "conversation" });
-  const heading = element("summary");
-  const name = element("span", { className: "conversation-title" });
-  const count = element("span", { className: "count" });
-  heading.append(name, count);
-  const body = element("div", { className: "conversation-body" });
-  const noMatches = element("p", { className: "muted", text: "No highlights match these filters." });
-  noMatches.hidden = true;
-  node.append(heading, body);
-  let list = null,
-    version = 0,
-    record = summary;
-  const view = {
-    node,
-    update(next) {
-      record = next;
-      name.textContent = next.title || next.url;
-      name.title = next.url;
-      count.textContent = String(next.count);
-    },
-    async load() {
-      const token = ++version;
-      if (!node.open) return;
-      try {
-        const rows = await readConversation(record.conversation);
-        if (version !== token || !node.open || !node.isConnected) return;
-        if (!list) {
-          list = makeList(handlers);
-          body.replaceChildren(
-            element("p", {
-              className: "muted",
-              text: "Select a quote to open its page.",
-            }),
-            noMatches,
-            list.node,
-          );
-        }
-        const filtered = rows.filter((row) => inScope(row, { archive: archiveFilter, colour: colourFilter.value() }));
-        list.update(filtered);
-        count.textContent = String(filtered.length);
-        noMatches.hidden = filtered.length > 0;
-      } catch (error) {
-        showError(error);
-      }
-    },
-    dispose() {
-      ++version;
-      list?.dispose();
-      list = null;
-      body.replaceChildren();
-    },
-  };
-  node.addEventListener("toggle", () => {
-    if (node.open) void view.load();
-    else {
-      ++version;
-      list?.dispose();
-      list = null;
-      body.replaceChildren();
-    }
-  });
-  view.update(summary);
-  return view;
-}
-function renderLibrary() {
-  const groups = new Map();
-  for (const summary of summaries
-    .filter((item) => item.conversation !== state.conversation)
-    .sort((a, b) => b.updatedAt - a.updatedAt)) {
-    const host = website(summary.url);
-    if (!groups.has(host)) groups.set(host, []);
-    groups.get(host).push(summary);
-  }
-  const valid = new Set(
-    [...groups.values()].flat().map((item) => item.conversation),
-  );
-  for (const id of conversations.keys())
-    if (!valid.has(id)) {
-      conversations.get(id).dispose();
-      conversations.delete(id);
-    }
-  for (const host of sites.keys()) if (!groups.has(host)) sites.delete(host);
-  const nodes = [];
-  for (const [host, items] of groups) {
-    if (!sites.has(host)) {
-      const node = element("details", { className: "website" });
-      const summary = element("summary");
-      const badge = element("span", {
-        className: "site-badge",
-        text: host[0].toUpperCase(),
-        attrs: { "aria-hidden": "true" },
-      });
-      const label = element("span", { className: "site-label" });
-      label.append(element("strong", { text: host }));
-      const meta = element("small");
-      label.append(meta);
-      summary.append(badge, label);
-      const body = element("div", { className: "website-body" });
-      node.append(summary, body);
-      node.addEventListener("toggle", () => {
-        if (!node.open) for (const child of body.children) child.open = false;
-      });
-      sites.set(host, { node, meta, body });
-    }
-    const site = sites.get(host);
-    site.meta.textContent = `${items.length} ${items.length === 1 ? "conversation" : "conversations"} · ${items.reduce((n, item) => n + item.count, 0)} highlights`;
-    reconcile(
-      site.body,
-      items.map((item) => {
-        if (!conversations.has(item.conversation))
-          conversations.set(item.conversation, conversationView(item));
-        const view = conversations.get(item.conversation);
-        view.update(item);
-        return view.node;
-      }),
-    );
-    nodes.push(site.node);
-  }
-  if (!nodes.length)
-    nodes.push(
-      element("p", {
-        className: "muted",
-        text: "Highlights from other conversations will appear here, grouped by website.",
-      }),
-    );
-  reconcile(libraryBody, nodes);
-}
-async function refreshLibrary() {
-  const version = ++libraryVersion;
-  try {
-    const result = await browser.runtime.sendMessage({ type: "library" });
-    if (!result?.ok)
-      throw new Error(result?.error || "Could not load saved websites.");
-    if (version !== libraryVersion || !library.open) return;
-    summaries = result.summaries
-      .map((item) => ({
-        ...item,
-        count: summaryCount(item, archiveFilter, colourFilter.value()),
-      }))
-      .filter((item) => item.count > 0);
-    renderLibrary();
-    await Promise.all(
-      [...conversations.values()]
-        .filter((view) => view.node.open)
-        .map((view) => view.load()),
-    );
-  } catch (error) {
-    showError(error);
-  }
-}
 function scheduleRefresh() {
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(() => void refresh(), 50);
@@ -560,7 +465,8 @@ async function change(annotation, patch, type = "update") {
     }
     await refresh();
     search.refresh();
-    await colours.refresh();
+    void library.refresh();
+    void colourNames.refresh();
     return true;
   } catch (error) {
     showError(error);
@@ -589,7 +495,8 @@ async function deleteHighlights(targets) {
   search.refresh();
   try {
     await refresh();
-    await colours.refresh();
+    void library.refresh();
+    void colourNames.refresh();
   } catch (failure) {
     showError(failure);
   }
@@ -693,40 +600,25 @@ browser.tabs.onUpdated.addListener((tabId, info) => {
 });
 browser.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
-  if (changes[LIBRARY_KEY]) colourFilter.libraryChanged();
   if (changes[COLOUR_LABELS_KEY]) {
     colourFilter.updateLabels(changes[COLOUR_LABELS_KEY].newValue);
     scheduleRefresh();
     search.refresh();
-    void colours.refresh();
+    void colourNames.refresh();
+    void library.refresh();
   }
-  if (
-    changes[REVIEW_EVENTS_KEY] ||
-    Object.keys(changes).some((key) => key.startsWith("annotations:"))
-  )
-    void review.refresh();
-  if (
-    activeView === "colours" &&
-    Object.keys(changes).some(
-      (key) => key.startsWith("annotations:") || key === LIBRARY_KEY,
-    )
-  )
-    void colours.refresh();
   if (changes[SYNC_KEY]) renderSync(changes[SYNC_KEY].newValue);
   if (changes[SAVED_COLORS_KEY]) {
     scheduleRefresh();
-    if (activeView === "colours") void colours.refresh();
+    void colourNames.refresh();
   }
   const own = changes[keyFor(state.conversation)];
   if (own && highlightsChanged(own)) scheduleRefresh();
-  else if (
-    library.open &&
-    (changes[LIBRARY_KEY] ||
-      [...conversations].some(
-        ([id, view]) => view.node.open && changes[keyFor(id)],
-      ))
-  )
-    void refreshLibrary();
+  const library_changed = Object.keys(changes).some(
+    (key) => key.startsWith("annotations:") || key === LIBRARY_KEY,
+  );
+  if (library_changed && activeView === "library") void library.refresh();
+  if (library_changed && panel === "names") void colourNames.refresh();
   if (
     search.active() &&
     Object.keys(changes).some((key) => key.startsWith("annotations:"))

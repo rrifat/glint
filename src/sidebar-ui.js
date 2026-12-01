@@ -1,12 +1,9 @@
 import { readDraft, writeDraft } from "./editor-drafts.js";
-import { makeReviewEditor } from "./review-ui.js";
-import { browser } from "./browser.js";
-import { requireBackgroundFeature } from "./background-features.js";
 import { COLORS, colorValue } from "./colors.js";
 import { loadSavedColors, deleteSavedColor } from "./saved-colors.js";
 import { legacySource } from "./sources.js";
 import { makeEditorTabs } from "./editor-tabs.js";
-import { colourCaption } from "./colour-filter.js";
+import { colourCaption, colourTitle } from "./colour-filter.js";
 
 export function element(tag, { className, text, attrs = {}, on = {} } = {}) {
   const node = document.createElement(tag);
@@ -33,20 +30,76 @@ export function website(url) {
     return "Saved pages";
   }
 }
-// Saves the note and review question together. Topic memberships, from
-// earlier Glint versions, are left exactly as stored.
-async function saveHighlight(annotation, note, review) {
-  await requireBackgroundFeature("saveHighlight");
-  const result = await browser.runtime.sendMessage({
-    type: "organisation",
-    action: "save-highlight",
-    conversation: annotation.conversation,
-    highlightId: annotation.id,
-    note,
-    ...(review === undefined ? {} : { review }),
+// One card menu is open at a time; outside clicks and Escape close it.
+let openMenu = null;
+function closeMenu(focus = false) {
+  if (!openMenu) return;
+  const { menu, button } = openMenu;
+  openMenu = null;
+  menu.hidden = true;
+  button.setAttribute("aria-expanded", "false");
+  if (focus) button.focus();
+}
+if (typeof document !== "undefined") {
+  document.addEventListener("click", (event) => {
+    if (openMenu && !openMenu.root.contains(event.target)) closeMenu();
   });
-  if (!result?.ok)
-    throw new Error(result?.error || "Could not save this highlight.");
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && openMenu) closeMenu(true);
+  });
+}
+const dots =
+  '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3" cy="8" r="1.4"/><circle cx="8" cy="8" r="1.4"/><circle cx="13" cy="8" r="1.4"/></svg>';
+export function makeMenu(label, items) {
+  const root = element("div", { className: "menu-anchor" });
+  const button = element("button", {
+    className: "menu-button",
+    attrs: {
+      type: "button",
+      "aria-label": label,
+      "aria-haspopup": "menu",
+      "aria-expanded": "false",
+    },
+  });
+  button.innerHTML = dots;
+  const menu = element("div", {
+    className: "menu",
+    attrs: { role: "menu", "aria-label": label },
+  });
+  menu.hidden = true;
+  const entries = items.map(({ text, className, action }) => {
+    const item = element("button", {
+      className: `menu-item${className ? ` ${className}` : ""}`,
+      text,
+      attrs: { type: "button", role: "menuitem", tabindex: "-1" },
+    });
+    item.addEventListener("click", () => {
+      closeMenu();
+      action();
+    });
+    menu.append(item);
+    return item;
+  });
+  const visible = () => entries.filter((item) => !item.hidden);
+  button.addEventListener("click", () => {
+    if (openMenu?.menu === menu) return closeMenu();
+    closeMenu();
+    menu.hidden = false;
+    button.setAttribute("aria-expanded", "true");
+    openMenu = { menu, button, root };
+    visible()[0]?.focus();
+  });
+  menu.addEventListener("keydown", (event) => {
+    const list = visible();
+    const index = list.indexOf(document.activeElement);
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      list[(index + step + list.length) % list.length]?.focus();
+    } else if (event.key === "Tab") closeMenu();
+  });
+  root.append(button, menu);
+  return { node: root, button, items: entries };
 }
 export function makeCard(
   initial,
@@ -71,11 +124,14 @@ export function makeCard(
     className: "quote",
     on: { click: () => void jump(annotation) },
   });
+  const quoteText = element("span", { className: "quote-mark" });
+  quote.append(quoteText);
+  const notePreview = element("p", { className: "card-note" });
   const editor = element("details", { className: "editor" });
   const recoveryStatus = element("p", { className: "muted" });
   const sourceStatus = element("p", { className: "muted source-status" });
   recoveryStatus.hidden = true;
-  const summary = element("summary");
+  const summary = element("summary", { className: "panel-summary" });
   const label = element("span", { text: "Edit highlight" });
   const dot = element("span", {
     className: "colour-dot",
@@ -89,13 +145,12 @@ export function makeCard(
     picker,
     note,
     saveNote,
-    noteStatus,
-    reviewEditor;
+    noteStatus;
   editor.addEventListener("toggle", () => {
     if (!editor.open) {
       if (
         note &&
-        (drafts.has(draftKey) || reviewEditor?.changed())
+        drafts.has(draftKey)
       ) {
         editor.open = true;
         noteStatus.textContent =
@@ -104,20 +159,6 @@ export function makeCard(
       return;
     }
     if (select) return;
-    if (organisationSaved) {
-      reviewEditor = makeReviewEditor(
-        annotation,
-        (unsaved) => {
-          if (noteStatus)
-            noteStatus.textContent =
-              drafts.has(draftKey) || reviewEditor?.changed()
-                ? "Unsaved highlight changes"
-                : unsaved === false
-                  ? "Saved"
-                  : "Unsaved";
-        },
-      );
-    }
     if (current && legacySource(annotation) && sourceLink) {
       const choices = element("div", { className: "source-choice" });
       const explanation = element("p", {
@@ -342,13 +383,7 @@ export function makeCard(
           saveNote.disabled = true;
           let ok;
           try {
-            if (reviewEditor) {
-              const review = reviewEditor.value();
-              await saveHighlight(annotation, value, review);
-              reviewEditor.saved(review);
-              await organisationSaved();
-              ok = true;
-            } else ok = await change(annotation, { note: value });
+            ok = await change(annotation, { note: value });
           } catch (error) {
             noteStatus.textContent = error.message;
             saveNote.disabled = false;
@@ -383,12 +418,6 @@ export function makeCard(
         content: [...(sourceChoice ? [sourceChoice] : []), controls, noteLabel],
       },
     ];
-    if (reviewEditor)
-      sections.push({
-        key: "review",
-        label: "Review",
-        content: [reviewEditor.node],
-      });
     const workspace = makeEditorTabs(sections);
     editor.append(workspace.node, footer, noteStatus);
     if (organisationSaved)
@@ -403,7 +432,6 @@ export function makeCard(
                 noteStatus.textContent = error.message;
               });
               note.value = annotation.note || "";
-              reviewEditor.reset();
               noteStatus.textContent = "Changes discarded";
               editor.open = false;
             },
@@ -413,7 +441,12 @@ export function makeCard(
     update(annotation);
   });
   const context = element("details", { className: "saved-context" });
-  context.append(element("summary", { text: "Source and context" }));
+  context.append(
+    element("summary", {
+      className: "panel-summary",
+      text: "Source and context",
+    }),
+  );
   const contextBody = element("div", { className: "context-body" });
   context.append(contextBody);
   let contextRevision;
@@ -479,27 +512,91 @@ export function makeCard(
   context.addEventListener("toggle", () => {
     if (context.open) renderContext();
   });
-  const archive = element("button", {
-    className: "archive-highlight",
-    text: initial.archived ? "Restore highlight" : "Archive highlight",
-    on: {
-      click: () => void change(annotation, { archived: !annotation.archived }),
+  const openEditor = () => {
+    if (!editor.open) {
+      editor.open = true;
+      editor.dispatchEvent(new Event("toggle"));
+    }
+    (note || select)?.focus();
+  };
+  const check = selection?.checkbox(initial);
+  const menu = makeMenu("Highlight actions", [
+    { text: "Edit note and colour", action: openEditor },
+    ...(check
+      ? [
+          {
+            text: "Select",
+            className: "select-item",
+            action: () => check.querySelector("input").click(),
+          },
+        ]
+      : []),
+    {
+      text: "Source and context",
+      action: () => {
+        context.open = !context.open;
+        context.dispatchEvent(new Event("toggle"));
+      },
     },
-  });
-  if (selection) article.append(selection.checkbox(initial));
-  const origin = element("p", { className: "card-source muted" });
-  if (showSource) article.append(origin);
+    { text: "Open original page", action: () => void jump(annotation) },
+    ...(organisationSaved
+      ? [
+          {
+            text: initial.archived ? "Restore highlight" : "Archive highlight",
+            className: "archive-highlight",
+            action: () =>
+              void change(annotation, { archived: !annotation.archived }),
+          },
+        ]
+      : []),
+    {
+      text: "Remove highlight",
+      className: "remove",
+      action: () => void change(annotation, {}, "delete"),
+    },
+  ]);
+  const archive = menu.items.find((item) =>
+    item.classList.contains("archive-highlight"),
+  );
+  const selectItem = menu.items.find((item) =>
+    item.classList.contains("select-item"),
+  );
+  check
+    ?.querySelector("input")
+    .addEventListener("change", (event) => {
+      selectItem.textContent = event.target.checked ? "Deselect" : "Select";
+    });
   const colourName = element("p", { className: "card-colour-name" });
-  article.append(colourName, quote, sourceStatus, recoveryStatus, context, editor);
-  if (organisationSaved) article.append(archive);
+  const top = element("div", { className: "card-top" });
+  top.append(colourName, menu.node);
+  const origin = element("span", { className: "card-source" });
+  const foot = element("div", { className: "card-foot" });
+  if (check) foot.append(check);
+  foot.append(origin);
+  article.append(
+    top,
+    quote,
+    notePreview,
+    foot,
+    sourceStatus,
+    recoveryStatus,
+    context,
+    editor,
+  );
   function update(next) {
-    reviewEditor?.update(next);
     if (annotation.color !== next.color) customColourSelected = false;
     annotation = next;
-    origin.textContent = `${website(next.url)} · ${next.title || next.url || "Saved page"}`;
-    archive.textContent = next.archived
-      ? "Restore highlight"
-      : "Archive highlight";
+    origin.textContent = showSource
+      ? `${website(next.url)} · ${next.title || next.url || "Saved page"}`
+      : `Saved ${new Date(next.createdAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`;
+    if (archive)
+      archive.textContent = next.archived
+        ? "Restore highlight"
+        : "Archive highlight";
+    if (selectItem && check)
+      selectItem.textContent = check.querySelector("input").checked
+        ? "Deselect"
+        : "Select";
     if (context.open) renderContext();
     sourceStatus.hidden = !legacySource(next) && next.scope !== "document";
     sourceStatus.textContent = legacySource(next)
@@ -525,10 +622,11 @@ export function makeCard(
             ? "Linked copy · unresolved: ambiguous match"
             : "Linked copy · unresolved: passage not found in loaded text";
     article.style.setProperty("--accent", colorValue(next.color));
-    const name = colourLabels()[colorValue(next.color)] || "";
-    colourName.hidden = !name;
-    colourName.textContent = name;
-    quote.textContent = next.anchor.exact;
+    // Every card names its colour: the user's name, else the plain colour.
+    colourName.textContent = colourTitle(next.color, colourLabels());
+    quoteText.textContent = next.anchor.exact;
+    notePreview.textContent = next.note || "";
+    notePreview.hidden = !next.note;
     quote.title = current ? "Go to passage" : "Open saved page";
     label.textContent =
       next.note || drafts.has(draftKey)
@@ -567,7 +665,6 @@ export function makeCard(
     node: article,
     update,
     dispose() {
-      reviewEditor?.dispose();
     },
   };
 }

@@ -1,15 +1,16 @@
 import { browser } from "./browser.js";
-import { element, makeList, reconcile } from "./sidebar-ui.js";
-import { readConversation } from "./storage.js";
+import { element, reconcile } from "./sidebar-ui.js";
 import { COLORS, colorValue, colorName } from "./colors.js";
 import { SAVED_COLORS_KEY, customColors } from "./saved-colors.js";
-import { summaryCount, inScope, colourTitle } from "./colour-filter.js";
+import { summaryCount } from "./colour-filter.js";
 
-// The Colours view: every colour the user works with, its name and count, and
-// the highlights of one chosen colour across all saved pages. Counts come from
-// the library index; only conversations holding the chosen colour are read.
-export function makeColourBrowser({ handlers, labels, onSelect, showError }) {
-  const node = element("section", { className: "colours-view" });
+// The Colour names panel: every colour the user works with, its name and
+// count. Choosing a colour filters by it; Name/Rename saves a name that syncs.
+export function makeColourNames({ labels, onSelect, onClose, showError }) {
+  const node = element("section", {
+    className: "colours-view",
+    attrs: { "aria-label": "Colour names" },
+  });
   node.hidden = true;
   const rowsNode = element("ul", {
     className: "colour-list",
@@ -19,28 +20,25 @@ export function makeColourBrowser({ handlers, labels, onSelect, showError }) {
     className: "muted",
     attrs: { role: "status" },
   });
-  const list = makeList({ ...handlers, externalPaging: true, showSource: true });
-  const more = element("button", {
-    className: "show-more",
-    text: "Show 25 more",
+  const done = element("button", {
+    className: "primary",
+    text: "Done",
+    on: { click: () => onClose() },
   });
-  more.hidden = true;
+  const top = element("div", { className: "panel-head" });
+  top.append(element("h2", { text: "Colour names" }), done);
   node.append(
-    element("h2", { text: "Colours" }),
+    top,
     element("p", {
       className: "view-description",
       text: "Let each colour stand for something. Name a colour once and the name follows you to your other browsers.",
     }),
     rowsNode,
     status,
-    list.node,
-    more,
   );
   const views = new Map();
   let visible = false,
     token = 0,
-    limit = 25,
-    colour = "",
     archive = "active";
 
   function rowView(value) {
@@ -78,9 +76,7 @@ export function makeColourBrowser({ handlers, labels, onSelect, showError }) {
     form.append(input, save, cancel, message);
     item.append(choose, rename, form);
     let current = { count: 0, label: "" };
-    choose.addEventListener("click", () =>
-      onSelect(colour === value ? "" : value),
-    );
+    choose.addEventListener("click", () => onSelect(value));
     rename.addEventListener("click", () => {
       form.hidden = false;
       rename.hidden = true;
@@ -123,7 +119,7 @@ export function makeColourBrowser({ handlers, labels, onSelect, showError }) {
       );
       name.textContent = next.label || plain;
       meta.textContent = `${next.label ? `${plain} · ` : ""}${next.count} ${next.count === 1 ? "highlight" : "highlights"}`;
-      choose.setAttribute("aria-pressed", String(colour === value));
+
       rename.textContent = next.label ? "Rename" : "Name";
       rename.setAttribute(
         "aria-label",
@@ -172,7 +168,6 @@ export function makeColourBrowser({ handlers, labels, onSelect, showError }) {
           rank(a) - rank(b) ||
           a.localeCompare(b),
       );
-      if (colour && !colours.includes(colour)) colours.push(colour);
       for (const value of views.keys())
         if (!colours.includes(value)) views.delete(value);
       reconcile(
@@ -184,35 +179,9 @@ export function makeColourBrowser({ handlers, labels, onSelect, showError }) {
           return view.node;
         }),
       );
-      if (!colours.length) {
-        status.textContent =
-          "Highlight a passage and its colour will appear here.";
-        list.update([]);
-        more.hidden = true;
-        return;
-      }
-      if (!colour) {
-        status.textContent = "Choose a colour to see its highlights from every site.";
-        list.update([]);
-        more.hidden = true;
-        return;
-      }
-      const total = counts.get(colour) || 0;
-      const rows = [];
-      // Only conversations holding this colour are read; other rows are dropped.
-      for (const summary of summaries) {
-        if (!summaryCount(summary, archive, colour)) continue;
-        for (const row of await readConversation(summary.conversation))
-          if (inScope(row, { archive, colour })) rows.push(row);
-        if (current !== token) return;
-      }
-      rows.sort((a, b) => b.createdAt - a.createdAt);
-      list.update(rows.slice(0, limit));
-      const shown = Math.min(rows.length, limit);
-      status.textContent = total
-        ? `${colourTitle(colour, named)} · ${total} ${total === 1 ? "highlight" : "highlights"}${shown < total ? ` · ${shown} shown` : ""}`
-        : `No ${archive === "archived" ? "archived " : ""}highlights in ${colourTitle(colour, named)} yet.`;
-      more.hidden = total <= limit;
+      status.textContent = colours.length
+        ? ""
+        : "Highlight a passage and its colour will appear here.";
     } catch (error) {
       if (current === token) {
         status.textContent = error.message;
@@ -220,31 +189,18 @@ export function makeColourBrowser({ handlers, labels, onSelect, showError }) {
       }
     }
   }
-  more.addEventListener("click", () => {
-    limit += 25;
-    void refresh();
-  });
   return {
     node,
     refresh,
     setArchive(value) {
       archive = value;
-      limit = 25;
-      void refresh();
-    },
-    setColour(value) {
-      colour = value ? colorValue(value) : "";
-      limit = 25;
       void refresh();
     },
     show(value) {
       visible = value;
       node.hidden = !value;
       if (value) void refresh();
-      else {
-        ++token;
-        list.update([]);
-      }
+      else ++token;
     },
   };
 }

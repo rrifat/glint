@@ -10,6 +10,8 @@ export function makeEditorTabs(sections, onSelect = () => {}) {
     className: "editor-tabs",
     attrs: { role: "tablist", "aria-label": "Edit highlight sections" },
   });
+  // A single section needs no tab strip.
+  navigation.hidden = sections.length < 2;
   const prefix = `highlight-editor-${++nextId}`;
   const panels = [];
   const buttons = sections.map(({ key, label, content }, index) => {

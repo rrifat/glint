@@ -39,7 +39,7 @@ export async function runEditorSmoke({
       `(async()=>((await (globalThis.browser??globalThis.chrome).storage.local.get(${JSON.stringify(`annotations:${row.conversation}`)}))[${JSON.stringify(`annotations:${row.conversation}`)}]||[]).find(row=>row.id===${JSON.stringify(id)}))()`,
     );
   await evaluate(
-    "(()=>{[...document.querySelectorAll('.view-navigation button')].find(button=>button.textContent==='Sources').click();document.querySelector('.search-clear').click();const colour=document.querySelector('.clear-colour-filter');if(!colour.hidden)colour.click();const archive=document.querySelector('[aria-label=\"Archive filter\"]');archive.value='active';archive.dispatchEvent(new Event('change'))})()",
+    "(()=>{[...document.querySelectorAll('.view-navigation button')].find(button=>button.textContent.startsWith('This page')).click();document.querySelector('.search-clear').click();const chips=[...document.querySelectorAll('.colour-chips .chip')];chips.find(c=>c.classList.contains('chip-all')).click();const archived=chips.find(c=>c.classList.contains('chip-archived'));if(archived.getAttribute('aria-pressed')==='true')archived.click()})()",
   );
   const bankText =
     "What remains to be done? = আর কী কী করা বাকি?\nget a feature working = feature-টাকে কার্যকরভাবে চালু করা\na lightweight model = কম resource ব্যবহার করা ছোট model";
@@ -71,56 +71,29 @@ export async function runEditorSmoke({
     true,
   );
   await until(() => evaluate(`!!${card}`));
-  await evaluate(`${card}.querySelector('.editor').open=true`);
-  await until(() =>
-    evaluate(`${card}.querySelectorAll('[role=tab]').length===2`),
+  // The editor opens from the card's menu: one note-and-colour section.
+  await evaluate(
+    `(()=>{${card}.querySelector('.menu-button').click();[...${card}.querySelectorAll('.menu-item')].find(b=>b.textContent==='Edit note and colour').click()})()`,
+  );
+  await until(() => evaluate(`!!${card}.querySelector('[aria-label="Highlight note"]')`));
+  assert.equal(
+    await evaluate(`${card}.querySelector('[role=tablist]').hidden`),
+    true,
   );
   assert.equal(
     await evaluate(
-      `${card}.querySelectorAll('[role=tabpanel]:not([hidden])').length`,
-    ),
-    1,
-  );
-  assert.equal(
-    await evaluate(
-      `${card}.querySelector('[role=tab][aria-selected=true]').dataset.section`,
-    ),
-    "note",
-  );
-  assert.equal(
-    await evaluate(
-      `${card}.querySelector('[data-section=english],.learning-editor,.local-recall,.learning-ai,.language-discovery')===null`,
+      `${card}.querySelector('[data-section=review],.review-editor,[data-section=english],.learning-editor,.local-recall,.learning-ai,.language-discovery')===null`,
     ),
     true,
   );
   await capture("note", card);
-  await edit("Highlight note", "Keep my unsaved note across tabs");
-  await tab("review");
-  await edit("Recall question", "What should I keep from this passage?");
-  await edit("Recall answer", "My own useful takeaway.");
-  await capture("review", card);
-  await evaluate(
-    `${card}.querySelector('[role=tab][data-section=review]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}))`,
-  );
-  assert.equal(
-    await evaluate("document.activeElement.dataset.section"),
-    "note",
-  );
-  await tab("note");
-  assert.equal(
-    await evaluate(
-      `${card}.querySelector('[aria-label="Highlight note"]').value`,
-    ),
-    "Keep my unsaved note across tabs",
-  );
+  await edit("Highlight note", "Keep my unsaved note");
   await click("Save changes");
   await until(
-    async () =>
-      (await saved(bank.id)).note === "Keep my unsaved note across tabs",
+    async () => (await saved(bank.id)).note === "Keep my unsaved note",
   );
   const common = await saved(bank.id);
-  assert.equal(common.review.question, "What should I keep from this passage?");
-  assert.equal(common.review.enabled, false);
+  assert.deepEqual(common.review, bank.review, "saved review settings are kept");
   // Discard restores the saved note without touching other saved fields.
   await edit("Highlight note", "Discard only this general note");
   await click("Discard changes");
@@ -132,7 +105,6 @@ export async function runEditorSmoke({
     common.note,
   );
   assert.deepEqual((await saved(bank.id)).review, common.review);
-  await tab("note");
   const extras = [
     {
       ...row,
@@ -169,7 +141,20 @@ export async function runEditorSmoke({
       true,
     );
   }
-  await choose("Filter highlights by colour", "#20cf55");
+  // Colour chips are found by their colour, not their (possibly named) text.
+  const chipFor = (colour) =>
+    `[...document.querySelectorAll('.colour-chips .chip')].find(c=>c.querySelector('.chip-swatch')?.style.getPropertyValue('--swatch')===${JSON.stringify(colour)})`;
+  // Counts follow the view, so wait for the chip before choosing it.
+  const chip = async (colour) => {
+    await until(() => evaluate(`!!${chipFor(colour)}`));
+    await evaluate(`${chipFor(colour)}.click()`);
+  };
+  const special = (kind) =>
+    evaluate(`document.querySelector('.colour-chips .chip-${kind}').click()`);
+  await until(() =>
+    evaluate(`!![...document.querySelectorAll('.colour-chips .chip-swatch')].find(s=>s.style.getPropertyValue('--swatch')==='#20cf55')`),
+  );
+  await chip("#20cf55");
   await until(() =>
     evaluate(
       `document.querySelectorAll('.current .highlight-card').length===2`,
@@ -188,20 +173,21 @@ export async function runEditorSmoke({
     "Colour lookup fixture green",
   );
   await evaluate("document.querySelector('.search-clear').click()");
-  await choose("Archive filter", "archived");
+  await special("archived");
   await until(() =>
     evaluate(
       "document.querySelector('.current .quote')?.textContent==='Colour lookup fixture archived'",
     ),
   );
-  await choose("Archive filter", "active");
-  await choose("Filter highlights by colour", "#123456");
+  await special("archived");
+  await special("all");
+  await chip("#123456");
   await until(() =>
     evaluate(
       "document.querySelector('.current .quote')?.textContent==='Colour lookup fixture custom'",
     ),
   );
-  await choose("Filter highlights by colour", "#20cf55");
+  await chip("#20cf55");
   await until(() =>
     evaluate(
       "document.querySelectorAll('.current .highlight-card').length===2",
@@ -210,9 +196,9 @@ export async function runEditorSmoke({
   const beforeLabels = await evaluate(
     `(async()=> (await (globalThis.browser??globalThis.chrome).storage.local.get(${JSON.stringify(`annotations:${row.conversation}`)}))[${JSON.stringify(`annotations:${row.conversation}`)}])()`,
   );
-  // Name green from the Colours view; the name then labels every view.
+  // Name green from the Colour names panel; the name then labels every view.
   await evaluate(
-    "[...document.querySelectorAll('.view-navigation button')].find(button=>button.textContent==='Colours').click()",
+    "(()=>{document.querySelector('.app-header .menu-button').click();[...document.querySelectorAll('.app-header .menu-item')].find(b=>b.textContent==='Colour names').click()})()",
   );
   await until(() =>
     evaluate("!!document.querySelector('.colours-view [aria-label=\"Name Green\"]')"),
@@ -221,31 +207,24 @@ export async function runEditorSmoke({
     "(()=>{document.querySelector('.colours-view [aria-label=\"Name Green\"]').click();const input=document.querySelector('[aria-label=\"Name for Green\"]');input.value='Ideas';input.closest('form').requestSubmit()})()",
   );
   await until(() =>
-    evaluate(
-      "document.querySelector('[aria-label=\"Filter highlights by colour\"]').selectedOptions[0].textContent==='Green · Ideas'",
-    ),
-  );
-  await until(() =>
-    evaluate(
-      "document.querySelectorAll('.colours-view .highlight-card').length>=2 && [...document.querySelectorAll('.colours-view .card-colour-name')].every(tag=>tag.textContent==='Ideas')",
-    ),
+    evaluate("!!document.querySelector('.colours-view [aria-label=\"Rename Ideas\"]')"),
   );
   await capture("colours", null);
   await evaluate(
-    "[...document.querySelectorAll('.view-navigation button')].find(button=>button.textContent==='Sources').click()",
+    "[...document.querySelectorAll('.colours-view button')].find(b=>b.textContent==='Done').click()",
+  );
+  await until(() =>
+    evaluate(
+      "document.querySelectorAll('.current .highlight-card').length===2 && [...document.querySelectorAll('.current .card-colour-name')].every(tag=>tag.textContent==='Ideas')",
+    ),
   );
   const afterLabels = await evaluate(
     `(async()=> (await (globalThis.browser??globalThis.chrome).storage.local.get(${JSON.stringify(`annotations:${row.conversation}`)}))[${JSON.stringify(`annotations:${row.conversation}`)}])()`,
   );
   assert.deepEqual(afterLabels, beforeLabels);
   await capture("colour-filter", null);
-  await evaluate("document.querySelector('.clear-colour-filter').click()");
-  await until(() =>
-    evaluate(
-      "document.querySelector('[aria-label=\"Filter highlights by colour\"]').value===''",
-    ),
-  );
+  await special("all");
   console.log(
-    "PASS: installed editor tabs, keyboard navigation, draft preservation, save/discard, canonical colour/search/archive filters and non-destructive colour names in the Colours view.",
+    "PASS: installed card-menu editor, note save/discard keeping review data, colour chips with search and archive, and non-destructive colour names from their panel.",
   );
 }

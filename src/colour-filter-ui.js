@@ -1,133 +1,117 @@
 import { browser } from "./browser.js";
 import { element } from "./sidebar-ui.js";
-import { COLORS, isColor, colorValue } from "./colors.js";
+import { COLORS, colorValue } from "./colors.js";
 import {
   COLOUR_LABELS_KEY,
   normaliseColourLabels,
-  colourCaption,
+  colourTitle,
 } from "./colour-filter.js";
 
-// Archive and colour filters shared by every view. Colour names are edited in
-// the Colours view; this control only reads and displays them.
-export function makeColourFilter({
-  archiveSelect,
-  onChange,
-  onLabels,
-  showError,
-}) {
-  const node = element("section", {
-    className: "highlight-filters",
-    attrs: { "aria-label": "Highlight filters" },
+// A row of colour chips with counts for the current view, plus an
+// "Archived" toggle. Colour names are edited in the Colour names panel; this
+// row only reads them.
+export function makeColourFilter({ onChange, onArchive, onLabels, showError }) {
+  const node = element("div", {
+    className: "colour-chips",
+    attrs: { role: "group", "aria-label": "Filter by colour" },
   });
-  const fields = element("div", { className: "filter-fields" });
-  const archiveLabel = element("label", { text: "Show" });
-  archiveLabel.append(archiveSelect);
-  const colourLabel = element("label", {
-    text: "Colour",
-    className: "colour-filter-field",
-  });
-  const select = element("select", {
-    attrs: { "aria-label": "Filter highlights by colour" },
-  });
-  colourLabel.append(select);
-  const reset = element("button", {
-    text: "Clear colour filter",
-    className: "clear-colour-filter",
-  });
-  reset.hidden = true;
-  fields.append(archiveLabel, colourLabel);
-  node.append(fields, reset);
   let labels = {},
     selected = "",
-    loading = false,
-    loaded = false;
-  const known = new Set(COLORS.map(colorValue));
-  let selectRevision = "";
-  const choices = () => [
-    ...COLORS.map(colorValue),
-    ...[...known]
-      .filter((colour) => !COLORS.some((name) => colorValue(name) === colour))
-      .sort(),
-  ];
-  function renderSelect() {
-    const revision = JSON.stringify(
-      choices().map((colour) => [colour, colourCaption(colour, labels)]),
+    archived = false,
+    counts = new Map(),
+    total = 0,
+    revision = "";
+  const order = COLORS.map(colorValue);
+  function chip({ text, count, swatch, pressed, onClick, className = "" }) {
+    const button = element("button", {
+      className: `chip${className ? ` ${className}` : ""}`,
+      attrs: { type: "button", "aria-pressed": String(pressed) },
+      on: { click: onClick },
+    });
+    if (swatch) {
+      const dot = element("span", {
+        className: "chip-swatch",
+        attrs: { "aria-hidden": "true" },
+      });
+      dot.style.setProperty("--swatch", swatch);
+      button.append(dot);
+    }
+    button.append(element("span", { className: "chip-name", text }));
+    if (count !== undefined)
+      button.append(element("span", { className: "chip-count", text: String(count) }));
+    return button;
+  }
+  function render() {
+    const colours = [...counts]
+      .filter(([, n]) => n > 0)
+      .sort(
+        ([a, n], [b, m]) =>
+          m - n ||
+          (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99) ||
+          a.localeCompare(b),
+      )
+      .map(([colour]) => colour);
+    if (selected && !colours.includes(selected)) colours.push(selected);
+    const next = JSON.stringify([labels, selected, archived, total, colours, [...counts]]);
+    if (next === revision) return;
+    revision = next;
+    node.replaceChildren(
+      chip({
+        text: "All",
+        count: total,
+        pressed: !selected,
+        onClick: () => choose(""),
+        className: "chip-all",
+      }),
+      ...colours.map((colour) =>
+        chip({
+          text: colourTitle(colour, labels),
+          count: counts.get(colour) || 0,
+          swatch: colour,
+          pressed: colour === selected,
+          onClick: () => choose(colour === selected ? "" : colour),
+        }),
+      ),
+      chip({
+        text: "Archived",
+        pressed: archived,
+        className: "chip-archived",
+        onClick: () => {
+          archived = !archived;
+          render();
+          onArchive(archived ? "archived" : "active");
+        },
+      }),
     );
-    if (revision !== selectRevision) {
-      selectRevision = revision;
-      select.replaceChildren(
-        element("option", { text: "All colours", attrs: { value: "" } }),
-        ...choices().map((colour) =>
-          element("option", {
-            text: colourCaption(colour, labels),
-            attrs: { value: colour },
-          }),
-        ),
-      );
-    }
-    select.value = selected;
-    reset.hidden = !selected;
-  }
-  function updateChoices(colours) {
-    for (const colour of colours)
-      if (isColor(colour)) known.add(colorValue(colour));
-    renderSelect();
-  }
-  async function loadLibraryColours() {
-    if (loading || loaded) return;
-    loading = true;
-    try {
-      const result = await browser.runtime.sendMessage({ type: "library" });
-      if (!result?.ok)
-        throw new Error(result?.error || "Could not load saved colours.");
-      updateChoices(
-        (result.summaries || []).flatMap((summary) =>
-          Object.keys(summary.colourCounts || {}),
-        ),
-      );
-      loaded = true;
-    } catch (error) {
-      showError(error);
-    } finally {
-      loading = false;
-    }
   }
   function choose(colour) {
     selected = colour ? colorValue(colour) : "";
-    if (selected) known.add(selected);
-    renderSelect();
+    render();
     onChange(selected);
   }
-  select.addEventListener("focus", () => void loadLibraryColours());
-  select.addEventListener("change", () => choose(select.value));
-  reset.addEventListener("click", () => {
-    choose("");
-    select.focus();
-  });
-  renderSelect();
+  render();
   void browser.storage.local
     .get(COLOUR_LABELS_KEY)
     .then((data) => {
       labels = normaliseColourLabels(data[COLOUR_LABELS_KEY]);
-      updateChoices(Object.keys(labels));
+      render();
       onLabels();
     })
     .catch(showError);
   return {
     node,
     value: () => selected,
+    archive: () => (archived ? "archived" : "active"),
     labels: () => labels,
     set: choose,
-    updateRows(rows) {
-      updateChoices(rows.map((row) => row.color));
-    },
-    libraryChanged() {
-      loaded = false;
-      if (document.activeElement === select) void loadLibraryColours();
+    setCounts(next, sum) {
+      counts = next;
+      total = sum;
+      render();
     },
     updateLabels(value) {
       labels = normaliseColourLabels(value);
-      updateChoices(Object.keys(labels));
+      render();
     },
   };
 }

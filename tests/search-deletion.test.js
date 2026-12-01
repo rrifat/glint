@@ -74,8 +74,8 @@ test("shared search card removes one exact ID, retains failed results and preser
         },
       },
     });
-    w.document.body.append(search.node, reuse.node);
-    const input = search.node.querySelector("input[type=search]");
+    w.document.body.append(search.field, search.node, reuse.node);
+    const input = search.field.querySelector("input[type=search]");
     input.value = "same";
     input.dispatchEvent(new w.Event("input"));
     await wait();

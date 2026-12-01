@@ -90,7 +90,14 @@ function fixture(initial) {
   const card = w.makeCard(initial, {
     drafts: new Map(),
     jump: (row) => jumps.push(row),
-    change: async () => true,
+    // Mirrors the background's "update" message: only the patched fields change.
+    change: async (annotation, patch) => {
+      const rows = data[key];
+      const index = rows.findIndex((r) => r.id === annotation.id);
+      rows[index] = { ...rows[index], ...patch };
+      card.update(rows[index]);
+      return true;
+    },
     organisationSaved: async () => card.update(data[key][0]),
   });
   w.document.body.append(card.node);
@@ -142,18 +149,23 @@ const row = {
     truncated: [],
   },
 };
-test("editor tabs separate workflows and preserve source, notes, review and earlier topic memberships", async () => {
-  const f = fixture(row);
+test("the editor is one note-and-colour section; saving a note keeps earlier review settings and topic memberships", async () => {
+  const f = fixture({
+    ...row,
+    review: {
+      enabled: true,
+      enabledAt: 1,
+      updatedAt: 1,
+      question: "Saved by an earlier version",
+      answer: "",
+    },
+  });
   try {
     await settle();
-    assert.equal(f.card.node.querySelector(".learning-editor"), null);
     const panels = [...f.editor.querySelectorAll("[role=tabpanel]")];
-    assert.deepEqual(panels.map((panel) => panel.dataset.section), ["note", "review"]);
-    assert.equal(panels.filter((panel) => !panel.hidden).length, 1);
-    assert.equal(f.card.node.querySelector(".local-recall"), null);
-    assert.equal(f.card.node.querySelector(".learning-ai"), null);
-    assert.equal(f.card.node.querySelector(".language-discovery"), null);
-    assert.doesNotMatch(f.card.node.textContent, /Legacy review/);
+    assert.deepEqual(panels.map((panel) => panel.dataset.section), ["note"]);
+    assert.equal(f.editor.querySelector("[role=tablist]").hidden, true);
+    assert.doesNotMatch(f.editor.textContent, /Review|Recall|Topic/);
     const context = f.card.node.querySelector(".saved-context");
     context.open = true;
     context.dispatchEvent(new f.w.Event("toggle"));
@@ -161,33 +173,13 @@ test("editor tabs separate workflows and preserve source, notes, review and earl
     context.querySelector("button").click();
     assert.equal(f.jumps[0].id, row.id);
     f.edit("Highlight note", "Use this when designing import recovery.");
-    const reviewTab = f.editor.querySelector('[role=tab][data-section="review"]');
-    reviewTab.click();
-    assert.equal(f.editor.querySelector('[role=tabpanel][data-section="note"]').hidden, true);
-    assert.equal(f.editor.querySelector('[role=tabpanel][data-section="review"]').hidden, false);
-    assert.equal(f.card.node.querySelector('[aria-label="Highlight note"]').value, "Use this when designing import recovery.");
-    reviewTab.dispatchEvent(new f.w.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
-    assert.equal(f.w.document.activeElement.dataset.section, "note");
-    assert.equal(f.editor.querySelector('[role=tabpanel][data-section="note"]').hidden, false);
-    assert.equal(f.editor.querySelector('[role=tab][aria-selected="true"]').dataset.section, "note");
-    assert.doesNotMatch(f.editor.textContent, /Topic/);
-    reviewTab.click();
-    f.edit("Recall question", "What does rollback do?");
-    f.edit("Recall answer", "It cancels pending changes together.");
-    const enabled = f.card.node.querySelector(
-      ".review-editor > .review-toggle input",
-    );
-    enabled.checked = true;
-    enabled.dispatchEvent(new f.w.Event("input"));
     f.card.node.querySelector(".save-note").click();
     await settle();
     const saved = f.data[f.key][0];
-    assert.equal(saved.review.question, "What does rollback do?");
-    assert.equal(saved.review.enabled, true);
     assert.equal(saved.note, "Use this when designing import recovery.");
+    assert.equal(saved.review.question, "Saved by an earlier version");
     assert.deepEqual(saved.anchor, row.anchor);
     assert.deepEqual(saved.context, row.context);
-    assert.equal(saved.learningSheet, undefined);
     assert.deepEqual(f.data["glint-memberships-v1"], [
       {
         id: "membership",
@@ -198,15 +190,11 @@ test("editor tabs separate workflows and preserve source, notes, review and earl
         updatedAt: 1,
       },
     ]);
-    assert.equal(
-      f.messages.some((message) => message.type === "learning-sheet"),
-      false,
-    );
   } finally {
     f.close();
   }
 });
-test("saving notes and review leaves an existing study sheet untouched", async () => {
+test("saving a note leaves an existing study sheet and review settings untouched", async () => {
   const initial = {
     ...row,
     id: "english",
@@ -230,13 +218,11 @@ test("saving notes and review leaves an existing study sheet untouched", async (
       null,
     );
     f.edit("Highlight note", "New general note");
-    f.editor.querySelector('[role=tab][data-section="review"]').click();
-    f.edit("Recall answer", "Updated answer");
     f.card.node.querySelector(".save-note").click();
     await settle();
     const saved = f.data[f.key][0];
     assert.equal(saved.note, "New general note");
-    assert.equal(saved.review.answer, "Updated answer");
+    assert.deepEqual(saved.review, initial.review);
     assert.deepEqual(saved.learningSheet, initial.learningSheet);
   } finally {
     f.close();

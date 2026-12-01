@@ -93,7 +93,7 @@ const event = () => {
 };
 const settle = (ms = 100) => new Promise((resolve) => setTimeout(resolve, ms));
 
-test("sidebar colours apply before paging across Sources, saved groups, the Colours view and search; names and failed saves preserve original records", async () => {
+test("colour chips filter this page, the library and search; colour names save from their panel; failed saves preserve original records", async () => {
   const dom = new JSDOM('<div id="app"></div>', {
     url: "https://extension.example/sidebar.html",
     runScripts: "outside-only",
@@ -229,11 +229,15 @@ test("sidebar colours apply before paging across Sources, saved groups, the Colo
     contextMenus: { onClicked: event() },
     webNavigation: { onHistoryStateUpdated: event() },
   };
-  const choose = (label, value) => {
-    const select = w.document.querySelector(`[aria-label="${label}"]`);
-    select.value = value;
-    select.dispatchEvent(new w.Event("change", { bubbles: true }));
-  };
+  const chip = (name) =>
+    [...w.document.querySelectorAll(".colour-chips .chip")].find(
+      (button) => button.querySelector(".chip-name").textContent === name,
+    );
+  const count = (name) => chip(name).querySelector(".chip-count").textContent;
+  const tab = (label) =>
+    [...w.document.querySelectorAll(".view-navigation button")]
+      .find((button) => button.textContent.startsWith(label))
+      .click();
   const click = (text) =>
     [...w.document.querySelectorAll("button")]
       .find((button) => button.textContent === text)
@@ -251,56 +255,57 @@ test("sidebar colours apply before paging across Sources, saved groups, the Colo
       false,
     );
     assert.equal(reads.includes(`annotations:${other}`), false);
-    const filter = w.document.querySelector(
-      '[aria-label="Filter highlights by colour"]',
-    );
-    filter.focus();
-    await settle();
-    assert.ok(
-      data["highlight-library-v1"].every((summary) => summary.colourCounts),
-    );
-    assert.equal(
-      filter.querySelector('option[value="#123456"]').textContent,
-      "Custom #123456",
-    );
-    choose("Filter highlights by colour", "#20cf55");
+    // This page's chips count this page only, by visual colour identity.
+    assert.equal(count("All"), "31");
+    assert.equal(count("Blue"), "27");
+    assert.equal(count("Green"), "4");
+    assert.equal(chip("Custom #123456"), undefined);
+    chip("Green").click();
     await settle();
     assert.equal(
       w.document.querySelectorAll(".current .highlight-card").length,
       4,
     );
-    assert.equal(w.document.querySelector(".current .count").textContent, "4");
+    assert.equal(
+      w.document.querySelector(".current .count").textContent,
+      "4 highlights",
+    );
     w.document.querySelector(".current .select-highlight input").click();
-    choose("Filter highlights by colour", "#2495ff");
+    chip("Blue").click();
     await settle();
     assert.match(
       w.document.querySelector(".selected-reuse").textContent,
-      /1 selected.*1 outside current view/,
+      /1 selected · 1 outside current view/,
     );
-    choose("Filter highlights by colour", "#123456");
+    chip("Blue").click();
+    await settle();
+
+    // Library: every site, counted from the index, read only as needed.
+    tab("Library");
+    await settle();
+    assert.ok(
+      data["highlight-library-v1"].every((summary) => summary.colourCounts),
+    );
+    assert.equal(count("All"), "33");
+    assert.equal(count("Custom #123456"), "1");
+    chip("Custom #123456").click();
+    await settle();
+    assert.ok(reads.includes(`annotations:${other}`));
+    assert.deepEqual(
+      [...w.document.querySelectorAll(".library-view .quote")].map(
+        (quote) => quote.textContent,
+      ),
+      ["Kept passage 40"],
+    );
+    chip("Green").click();
     await settle();
     assert.equal(
-      w.document.querySelectorAll(".current .highlight-card").length,
-      0,
+      w.document.querySelectorAll(".library-view .highlight-card").length,
+      5,
     );
-    assert.match(
-      w.document.querySelector(".current .empty").textContent,
-      /No highlights match this colour/,
-    );
-    w.document.querySelector(".library").open = true;
-    await settle();
-    assert.equal(w.document.querySelectorAll(".conversation").length, 1);
-    assert.equal(
-      w.document.querySelector(".conversation .count").textContent,
-      "1",
-    );
-    w.document.querySelector(".website").open = true;
-    w.document.querySelector(".conversation").open = true;
-    await settle();
-    assert.equal(
-      w.document.querySelectorAll(".conversation .highlight-card").length,
-      1,
-    );
+
+    // Search applies the colour filter too.
+    chip("Custom #123456").click();
     const search = w.document.querySelector(
       "[type=search][id=highlight-search]",
     );
@@ -320,49 +325,18 @@ test("sidebar colours apply before paging across Sources, saved groups, the Colo
       "Archive highlight",
     );
     click("Clear");
-    choose("Filter highlights by colour", "#20cf55");
-    click("Colours");
     await settle();
-    const coloursView = w.document.querySelector(".colours-view");
+
+    // Colour names, from the header menu.
+    w.document.querySelector(".app-header .menu-button").click();
+    click("Colour names");
+    await settle();
+    const names = w.document.querySelector(".colours-view");
     const row = (name) =>
-      [...coloursView.querySelectorAll(".colour-row")].find((item) =>
+      [...names.querySelectorAll(".colour-row")].find((item) =>
         item.querySelector(".colour-choice").textContent.startsWith(name),
       );
-    assert.equal(
-      row("Green").querySelector(".colour-choice").getAttribute("aria-pressed"),
-      "true",
-    );
     assert.match(row("Green").textContent, /5 highlights/);
-    assert.match(row("Blue").textContent, /27 highlights/);
-    assert.ok(row("Custom #123456"), "every colour in use is listed");
-    // Green across every saved page, including the unopened conversation.
-    assert.deepEqual(
-      [...coloursView.querySelectorAll(".quote")].map((q) => q.textContent),
-      [
-        "Kept passage 41",
-        "Kept passage 31",
-        "Kept passage 30",
-        "Kept passage 29",
-        "Kept passage 28",
-      ],
-    );
-    row("Blue").querySelector(".colour-choice").click();
-    await settle();
-    assert.equal(filter.value, "#2495ff");
-    assert.equal(coloursView.querySelectorAll(".highlight-card").length, 25);
-    assert.equal(coloursView.querySelector(".show-more").hidden, false);
-    row("Green").querySelector(".colour-choice").click();
-    await settle();
-    search.value = "Kept passage";
-    search.dispatchEvent(new w.Event("input"));
-    await settle(300);
-    assert.equal(
-      w.document.querySelectorAll(".search-list .highlight-card").length,
-      5,
-    );
-    click("Clear");
-    click("Colours");
-    await settle();
     row("Green").querySelector(".rename-colour").click();
     const purpose = w.document.querySelector('[aria-label="Name for Green"]');
     purpose.value = "Ideas";
@@ -379,30 +353,32 @@ test("sidebar colours apply before paging across Sources, saved groups, the Colo
     await settle();
     assert.equal(data[COLOUR_LABELS_KEY]["#20cf55"], "Ideas");
     assert.equal(data[COLOUR_LABELS_KEY]["#2495ff"], "Reference");
-    assert.ok(row("Ideas"), "the name replaces the plain colour name");
     assert.match(row("Ideas").textContent, /Green · 5 highlights/);
-    assert.equal(row("Ideas").querySelector(".colour-rename").hidden, true);
-    assert.equal(filter.selectedOptions[0].textContent, "Green · Ideas");
-    assert.equal(
-      coloursView.querySelector(".card-colour-name").textContent,
-      "Ideas",
+    // Choosing a colour in the panel filters by it and closes the panel.
+    row("Ideas").querySelector(".colour-choice").click();
+    await settle();
+    assert.equal(names.hidden, true);
+    assert.equal(chip("Ideas").getAttribute("aria-pressed"), "true");
+    assert.ok(
+      [...w.document.querySelectorAll(".library-view .card-colour-name")].every(
+        (name) => name.textContent === "Ideas",
+      ),
     );
-    click("Sources");
-    choose("Archive filter", "archived");
+
+    // Archived highlights on this page.
+    tab("This page");
+    chip("Archived").click();
     await settle();
     assert.equal(
       w.document.querySelector(".current .quote").textContent,
       "Kept passage 32",
     );
-    click("Review");
-    assert.equal(w.document.querySelector(".highlight-filters").hidden, true);
-    click("Sources");
-    choose("Archive filter", "active");
-    choose("Filter highlights by colour", "#20cf55");
-    await settle();
     assert.equal(
-      w.document.querySelector(".current .card-colour-name").textContent,
-      "Ideas",
+      [...w.document.querySelectorAll(".view-navigation button")].some(
+        (button) => button.textContent === "Review",
+      ),
+      false,
+      "Review was removed",
     );
     const editor = w.document.querySelector(".current .editor");
     editor.open = true;

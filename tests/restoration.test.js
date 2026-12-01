@@ -77,8 +77,12 @@ async function fixture(
             rows.findIndex((a) => a.id === msg.id),
             1,
           );
-        if (msg.type === "update")
-          rows.find((a) => a.id === msg.id).color = msg.color;
+        if (msg.type === "update") {
+          // Like the background, only the fields sent are changed.
+          const row = rows.find((a) => a.id === msg.id);
+          if (msg.color !== undefined) row.color = msg.color;
+          if (msg.note !== undefined) row.note = msg.note;
+        }
         return { ok: true };
       },
     },
@@ -573,6 +577,44 @@ test("unknown previews and selections crossing file boundaries cannot create pag
     f.ui.querySelector('[data-color="yellow"]').click();
     await f.settle();
     assert.equal(f.rows.length, 0);
+  } finally {
+    f.close();
+  }
+});
+
+test("a note is written and saved inside the toolbox, without opening a tab", async () => {
+  const f = await fixture(
+    "<div>A plain passage worth keeping for later.</div>",
+    "https://example.com/article",
+  );
+  try {
+    const paragraph = f.w.document.querySelector("div");
+    f.select(paragraph, "passage worth keeping");
+    f.ui.querySelector('[data-color="yellow"]').click();
+    await f.settle();
+    assert.equal(f.rows.length, 1);
+    // Selecting the saved passage again edits it.
+    f.select(paragraph, "passage worth keeping");
+    await f.settle();
+    const button = f.ui.querySelector(".note-button");
+    assert.equal(button.hidden, false);
+    button.click();
+    const field = f.ui.querySelector(".note-panel textarea");
+    field.value = "Cite this in the essay";
+    f.ui.querySelector(".note-save").click();
+    await f.settle(60);
+    const update = f.messages.find((m) => m.type === "update");
+    assert.deepEqual(
+      { id: update.id, note: update.note, color: update.color },
+      { id: f.rows[0].id, note: "Cite this in the essay", color: undefined },
+    );
+    assert.equal(f.rows[0].note, "Cite this in the essay");
+    assert.equal(f.rows[0].color, "yellow");
+    assert.equal(
+      f.messages.some((m) => m.type === "open-organiser"),
+      false,
+    );
+    assert.equal(f.ui.querySelector(".note-panel").hidden, true);
   } finally {
     f.close();
   }

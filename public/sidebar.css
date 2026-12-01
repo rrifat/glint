@@ -28,9 +28,12 @@ body {
     margin: 0;
     min-width: 240px;
 }
-.popup {
+/* A fixed width, not min(380px, 100vw): browser popups start small and grow
+   to fit, so a width tied to the viewport could settle at whatever size the
+   popup had when it was first measured, varying from one opening to the next. */
+body.popup {
     width: 380px;
-    max-width: 100vw;
+    min-width: 380px;
 }
 button,
 input,
@@ -1197,4 +1200,650 @@ body[data-view="colours"] .filter-fields {
     .card-colour-name::before {
         forced-color-adjust: none;
     }
+}
+
+/* ---------------------------------------------------------------------
+   0.7 redesign: content first, colour as identity, controls on demand.
+   Scoped to #app so the Export & Sync pages keep their own styling.
+   --------------------------------------------------------------------- */
+:root {
+    --g-bg: #f4f5f7;
+    --g-surface: #ffffff;
+    --g-ink: #171a20;
+    --g-muted: #566070;
+    --g-line: #e2e5ea;
+    --g-chip: #e9ecf0;
+    --g-accent: #202630;
+    --g-accent-ink: #ffffff;
+    --g-accent-soft: rgba(255, 255, 255, 0.14);
+    --g-danger: #b4232c;
+    --g-tint: 45%;
+    --g-shadow: 0 12px 32px rgba(15, 20, 30, 0.18);
+}
+@media (prefers-color-scheme: dark) {
+    :root {
+        --g-bg: #14171c;
+        --g-surface: #1d2128;
+        --g-ink: #eef1f5;
+        --g-muted: #a5aebb;
+        --g-line: #2e343e;
+        --g-chip: #232830;
+        --g-accent: #e9edf3;
+        --g-accent-ink: #14171c;
+        --g-accent-soft: rgba(20, 23, 28, 0.1);
+        --g-danger: #ff9a9e;
+        --g-tint: 35%;
+        --g-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    }
+}
+body {
+    background: var(--g-bg);
+    color: var(--g-ink);
+}
+.visually-hidden,
+#app .select-highlight span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+}
+#app {
+    font: 13px/1.5 system-ui, sans-serif;
+    color: var(--g-ink);
+}
+#app button {
+    font: inherit;
+    color: inherit;
+}
+#app :focus-visible {
+    outline: 2px solid #4968ad;
+    outline-offset: 2px;
+}
+#app button.primary,
+#app .popup-footer button {
+    height: 36px;
+    padding: 0 14px;
+    border-radius: 10px;
+    border: 1px solid var(--g-line);
+    background: var(--g-surface);
+    color: var(--g-ink);
+    font-weight: 600;
+}
+#app button.primary,
+#app .popup-footer button.primary {
+    background: var(--g-accent);
+    border-color: var(--g-accent);
+    color: var(--g-accent-ink);
+}
+
+/* Header */
+#app .app-header {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 14px 14px 10px;
+    border: 0;
+    background: var(--g-bg);
+}
+#app .brand {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: -0.2px;
+}
+#app .search-box {
+    flex: 1;
+    min-width: 0;
+}
+#app .search-field {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 36px;
+    padding: 0 4px 0 10px;
+    border-radius: 10px;
+    border: 1px solid var(--g-line);
+    background: var(--g-surface);
+}
+#app .search-field input {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    border: 0;
+    padding: 0;
+    background: transparent;
+    color: var(--g-ink);
+    font-size: 13px;
+    outline: none;
+    box-shadow: none;
+}
+#app .search-clear {
+    height: 28px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 7px;
+    background: var(--g-chip);
+    font-size: 12px;
+}
+
+/* Menus (header and card) */
+#app .menu-anchor {
+    position: relative;
+    flex: none;
+}
+#app .menu-button {
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border-radius: 10px;
+    border: 1px solid var(--g-line);
+    background: var(--g-surface);
+    color: var(--g-ink);
+}
+#app .highlight-card .menu-button {
+    width: 32px;
+    height: 32px;
+    margin: -6px -6px -6px 0;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--g-muted);
+}
+#app .menu-button[aria-expanded="true"] {
+    background: var(--g-chip);
+}
+#app .menu {
+    position: absolute;
+    z-index: 30;
+    top: calc(100% + 4px);
+    right: 0;
+    width: 230px;
+    padding: 6px;
+    border-radius: 12px;
+    border: 1px solid var(--g-line);
+    background: var(--g-surface);
+    box-shadow: var(--g-shadow);
+}
+#app .menu-item {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-height: 36px;
+    padding: 6px 10px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    text-align: left;
+    font-size: 13px;
+    color: var(--g-ink);
+}
+#app .menu-item:hover,
+#app .menu-item:focus-visible {
+    background: var(--g-chip);
+    outline: none;
+}
+#app .menu-item.remove {
+    color: var(--g-danger);
+}
+
+/* View tabs */
+#app .view-navigation {
+    display: flex;
+    gap: 4px;
+    margin: 0;
+    padding: 3px;
+    border-radius: 11px;
+    background: var(--g-chip);
+}
+#app .view-navigation button {
+    flex: 1;
+    height: 34px;
+    padding: 0;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--g-muted);
+    font-size: 13px;
+    font-weight: 600;
+    box-shadow: none;
+}
+#app .view-navigation button[aria-pressed="true"] {
+    background: var(--g-surface);
+    color: var(--g-ink);
+    box-shadow: 0 1px 3px rgba(15, 20, 30, 0.12);
+}
+
+/* Colour chips */
+#app .colour-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 12px 0 4px;
+}
+#app .chip {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 10px;
+    border-radius: 16px;
+    border: 1px solid var(--g-line);
+    background: var(--g-surface);
+    color: var(--g-ink);
+    font-size: 12px;
+    font-weight: 600;
+}
+#app .chip-swatch {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--swatch);
+    border: 1px solid rgba(0, 0, 0, 0.18);
+}
+#app .chip-count {
+    font-weight: 500;
+    color: var(--g-muted);
+}
+#app .chip[aria-pressed="true"] {
+    background: var(--g-accent);
+    border-color: var(--g-accent);
+    color: var(--g-accent-ink);
+}
+#app .chip[aria-pressed="true"] .chip-count {
+    color: inherit;
+}
+
+
+/* Content and headings */
+#app .content {
+    padding: 0 14px 96px;
+}
+#app .current,
+#app .library-view {
+    border: 0;
+    padding: 0;
+    border-radius: 0;
+}
+#app .view-heading {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 12px 0 8px;
+}
+#app .view-heading > div {
+    min-width: 0;
+}
+#app .view-site {
+    margin: 0;
+    font-size: 12px;
+    color: var(--g-muted);
+}
+#app .view-title {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 650;
+    color: var(--g-ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+#app .view-count {
+    flex: none;
+    margin: 0;
+    font-size: 12px;
+    color: var(--g-muted);
+    background: none;
+    padding: 0;
+}
+#app .empty {
+    padding: 28px 8px;
+    text-align: center;
+    color: var(--g-muted);
+    border: 0;
+    background: none;
+}
+#app .show-more {
+    width: 100%;
+    height: 36px;
+    margin: 4px 0 0;
+    border-radius: 10px;
+    border: 1px solid var(--g-line);
+    background: var(--g-surface);
+    font-weight: 600;
+}
+#app .sync-status {
+    margin: 18px 0 0;
+    font-size: 11px;
+    color: var(--g-muted);
+    text-align: center;
+}
+
+/* Highlight cards */
+#app .highlight-card {
+    position: relative;
+    margin: 0 0 10px;
+    padding: 12px 12px 10px 14px;
+    border: 1px solid var(--g-line);
+    border-radius: 14px;
+    background: var(--g-surface);
+    box-shadow: none;
+}
+#app .card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+}
+#app .card-colour-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    margin: 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--g-muted);
+}
+#app .card-colour-name::before {
+    content: "";
+    flex: none;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--accent);
+    border: 1px solid rgba(0, 0, 0, 0.18);
+}
+#app .quote {
+    display: block;
+    width: 100%;
+    padding: 0;
+    border: 0;
+    background: none;
+    text-align: left;
+    font-size: 15px;
+    line-height: 1.55;
+    font-weight: 500;
+    color: var(--g-ink);
+    cursor: pointer;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+#app .quote-mark {
+    padding: 1px 3px;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--accent) var(--g-tint), transparent);
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+}
+#app .card-note {
+    margin: 8px 0 0;
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--g-muted);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+#app .card-foot {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 8px;
+    font-size: 12px;
+    color: var(--g-muted);
+}
+#app .card-source {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+#app .card-source.muted,
+#app .highlight-card > .card-source {
+    display: none;
+}
+#app .card-foot .card-source {
+    display: block;
+}
+#app .select-highlight {
+    display: none;
+    align-items: center;
+    margin: 0;
+}
+body.selecting #app .select-highlight,
+#app .select-highlight:has(input:checked) {
+    display: inline-flex;
+}
+#app .select-highlight input {
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    accent-color: var(--g-accent);
+}
+#app .panel-summary {
+    display: none;
+}
+#app .highlight-card details.editor,
+#app .highlight-card details.saved-context {
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+#app .highlight-card details[open].editor,
+#app .highlight-card details[open].saved-context {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--g-line);
+}
+#app .highlight-card .source-status,
+#app .highlight-card > p.muted {
+    margin: 6px 0 0;
+    font-size: 12px;
+    color: var(--g-muted);
+}
+
+/* Selection bar */
+#app .selected-reuse {
+    position: fixed;
+    z-index: 25;
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    padding: 8px 8px 8px 14px;
+    border: 0;
+    border-radius: 14px;
+    background: var(--g-accent);
+    color: var(--g-accent-ink);
+    box-shadow: var(--g-shadow);
+}
+#app .selected-reuse > p {
+    flex: 1;
+    margin: 0;
+    font-weight: 600;
+}
+#app .selected-reuse > button {
+    height: 34px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 9px;
+    background: var(--g-accent-soft);
+    color: var(--g-accent-ink);
+    font-weight: 600;
+}
+#app .selected-reuse > button.delete-highlight {
+    color: #ffb4b8;
+}
+@media (prefers-color-scheme: dark) {
+    #app .selected-reuse > button.delete-highlight {
+        color: var(--g-danger);
+    }
+}
+#app .selected-reuse > p:empty {
+    display: none;
+}
+#app .selected-reuse .reuse-preview {
+    flex-basis: 100%;
+    max-height: 60vh;
+    overflow: auto;
+    padding: 12px;
+    border-radius: 10px;
+    background: var(--g-surface);
+    color: var(--g-ink);
+}
+
+/* Panels: colour names and linking */
+#app .panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 0 8px;
+}
+#app .panel-head h2 {
+    margin: 0;
+    font-size: 15px;
+}
+#app .colours-view,
+#app .link-panel {
+    border: 0;
+    padding: 0;
+}
+#app .link-panel .recovery > summary {
+    display: none;
+}
+
+/* Popup: a quick glance at this page, grouped by colour */
+body.popup #app .colour-chips,
+body.popup #app .view-navigation {
+    display: none;
+}
+body.popup[data-view="library"] #app .view-navigation {
+    display: flex;
+    margin-top: 0;
+}
+#app .colour-groups {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+#app .colour-group-name {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0 0 6px;
+    font-size: 12px;
+    font-weight: 650;
+    color: var(--g-ink);
+}
+#app .colour-group-name::before {
+    content: "";
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--accent);
+    border: 1px solid rgba(0, 0, 0, 0.18);
+}
+#app .group-quote {
+    margin: 0 0 6px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    border: 1px solid var(--g-line);
+    background: var(--g-surface);
+    font-size: 14px;
+    line-height: 1.5;
+}
+#app .popup-footer {
+    position: sticky;
+    bottom: 0;
+    display: flex;
+    gap: 8px;
+    padding: 10px 14px 14px;
+    border-top: 1px solid var(--g-line);
+    background: var(--g-bg);
+}
+#app .popup-footer button.primary {
+    flex: 1;
+}
+body.popup #app .content {
+    padding-bottom: 12px;
+}
+#app .popup-footer button {
+    font-size: 13px;
+}
+html:has(#app) {
+    background: var(--g-bg);
+}
+#app .menu .menu-item.archive-highlight,
+#app .menu .menu-item.remove {
+    margin: 0 !important;
+    border: 0 !important;
+    background: transparent !important;
+    font-size: 13px !important;
+    font-weight: 400 !important;
+    min-height: 36px !important;
+    padding: 6px 10px !important;
+    border-radius: 8px !important;
+    box-shadow: none !important;
+}
+#app .menu .menu-item.archive-highlight {
+    color: var(--g-ink) !important;
+}
+#app .menu .menu-item.remove {
+    color: var(--g-danger) !important;
+}
+#app .menu .menu-item.archive-highlight:hover,
+#app .menu .menu-item.remove:hover,
+#app .menu .menu-item.archive-highlight:focus-visible,
+#app .menu .menu-item.remove:focus-visible {
+    background: var(--g-chip) !important;
+}
+/* The popup keeps one height whatever it shows, so switching views, filtering
+   or searching never resizes the browser's popup window (no flicker). Only the
+   list between the header and the footer scrolls. */
+body.popup {
+    height: 560px;
+    overflow: hidden;
+}
+body.popup #app {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+}
+body.popup #app .app-header,
+body.popup #app .popup-footer {
+    flex: none;
+    position: static;
+}
+body.popup #app .content {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+}
+body.popup #app .selected-reuse {
+    bottom: 70px;
+}
+#app .popup-footer button.panel-button,
+#app .menu .menu-item.panel-button {
+    font-size: 13px !important;
+}
+#app .popup-footer button.panel-button {
+    padding: 0 14px !important;
+    height: 36px !important;
 }

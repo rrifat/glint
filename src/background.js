@@ -1,5 +1,4 @@
-import { reviewChanges } from "./review-service.js";
-import { REVIEW_EVENTS_KEY, ensureReviewMigration } from "./review-data.js";
+import { REVIEW_EVENTS_KEY } from "./review-data.js";
 import { enrichContext } from "./context-enrichment.js";
 import { backgroundFeatures } from "./background-features.js";
 import {
@@ -153,26 +152,6 @@ onMessage((msg, sender) => {
       );
     return Promise.resolve({ ok: true, capabilities: backgroundFeatures });
   }
-  if (msg?.type === "open-organiser")
-    return serial(async () => {
-      const tab = sender?.tab;
-      if (
-        !tab?.id ||
-        !/^https?:\/\//.test(tab.url) ||
-        adapterFor(tab.url).identity(tab.url) !== msg.conversation
-      )
-        throw new Error("The page changed. Select the saved highlight again.");
-      const row = (await readConversation(msg.conversation)).find(
-        (a) => a.id === msg.id,
-      );
-      if (!row) throw new Error("This highlight no longer exists.");
-      await browser.tabs.create({
-        url: browser.runtime.getURL(
-          `sidebar.html?tab=${tab.id}&edit=${encodeURIComponent(row.id)}`,
-        ),
-      });
-      return { ok: true };
-    });
   if (msg?.type?.startsWith("sync-")) {
     if (!syncUI(sender))
       return Promise.reject(new Error("Open local sync from Glint."));
@@ -198,7 +177,6 @@ onMessage((msg, sender) => {
     ![
       "save",
       "organisation",
-      "review",
       "context-preview",
       "context-confirm",
       "saved-colors",
@@ -225,19 +203,6 @@ onMessage((msg, sender) => {
     }));
   const task = serial(async () => {
     await ensureIdentityMigration(browser.storage.local);
-    if (msg.type === "review") {
-      if (
-        !syncUI(sender) ||
-        sender?.url?.split("?")[0] !== browser.runtime.getURL("sidebar.html")
-      )
-        throw new Error("Review highlights from Glint.");
-      const changes = await reviewChanges(browser.storage.local, msg);
-      if (Object.keys(changes).length) {
-        await ensureReviewMigration(browser.storage.local);
-        await sync.commit(changes);
-      }
-      return;
-    }
     if (["context-preview", "context-confirm"].includes(msg.type)) {
       return enrichContext(msg, sender, async (changes) => {
         await ensureOrganisationMigration(browser.storage.local);
@@ -473,7 +438,6 @@ onMessage((msg, sender) => {
       [
         "save",
         "organisation",
-        "review",
         "context-confirm",
         "update",
         "delete",

@@ -1327,24 +1327,18 @@ try {
         join(work, "sources-refresh.png"),
         Buffer.from(sourcesShot.data, "base64"),
       );
-      await evaluate(
-        sidebar,
-        `document.querySelector('.current .editor').open = true`,
-      );
-      await until(() =>
-        evaluate(
-          sidebar,
-          `!!document.querySelector('.current [role=tab][data-section=review]')`,
-        ),
-      );
+      // The card's ⋯ menu opens its actions; screenshots in both themes.
+      const reviewCardIn = (scope) =>
+        `[...document.querySelectorAll(${JSON.stringify(`${scope} .highlight-card`)})].filter(c=>c.querySelector('.quote').textContent===${JSON.stringify(reviewRow.anchor.exact)}).at(-1)`;
+      await until(() => evaluate(sidebar, `!!${reviewCardIn(".current")}`));
       for (const [name, theme, width] of [
-        ["review-editor-light", "light", 380],
-        ["review-editor-dark", "dark", 380],
-        ["review-editor-narrow", "light", 240],
+        ["card-menu-light", "light", 380],
+        ["card-menu-dark", "dark", 380],
+        ["card-menu-narrow", "light", 240],
       ]) {
         await command(
           "Emulation.setDeviceMetricsOverride",
-          { width, height: 620, deviceScaleFactor: 1, mobile: false },
+          { width, height: 760, deviceScaleFactor: 1, mobile: false },
           sidebar,
         );
         await command(
@@ -1354,13 +1348,10 @@ try {
         );
         await evaluate(
           sidebar,
-          `(()=>{document.querySelector('.current [role=tab][data-section=review]').click();document.querySelector('.current .review-editor').scrollIntoView({block:'start'})})()`,
+          `(()=>{const card=${reviewCardIn(".current")};card.scrollIntoView({block:'center'});const button=card.querySelector('.menu-button');if(button.getAttribute('aria-expanded')!=='true')button.click();})()`,
         );
         const shot = await command("Page.captureScreenshot", {}, sidebar);
-        await writeFile(
-          join(work, `${name}.png`),
-          Buffer.from(shot.data, "base64"),
-        );
+        await writeFile(join(work, `${name}.png`), Buffer.from(shot.data, "base64"));
       }
       await command(
         "Emulation.setDeviceMetricsOverride",
@@ -1368,30 +1359,41 @@ try {
         sidebar,
       );
       await command("Emulation.setEmulatedMedia", { features: [] }, sidebar);
+      // Edit note and colour from the menu, then save the note.
       await evaluate(
         sidebar,
-        `(() => {
-        const card=[...document.querySelectorAll('.current .highlight-card')].at(-1);
-        for(const [label,value] of [['Highlight note','Why this matters'],['Recall question','What does this passage say?'],['Recall answer','Hello world and a saved passage.']]) {const field=card.querySelector('[aria-label="'+label+'"]');field.value=value;field.dispatchEvent(new Event('input'));}
-        const enabled=card.querySelector('.review-editor input[type=checkbox]');enabled.checked=true;enabled.dispatchEvent(new Event('input'));
-        card.querySelector('.save-note').click();
-      })()`,
+        `(()=>{const card=${reviewCardIn(".current")};[...card.querySelectorAll('.menu-item')].find(b=>b.textContent==='Edit note and colour').click();})()`,
+      );
+      await until(() =>
+        evaluate(sidebar, `!!${reviewCardIn(".current")}.querySelector('[aria-label="Highlight note"]')`),
+      );
+      assert.equal(
+        await evaluate(sidebar, `!!document.querySelector('.review-editor,[data-section=review]')`),
+        false,
+        "Review is gone from the editor",
+      );
+      await evaluate(
+        sidebar,
+        `(()=>{const card=${reviewCardIn(".current")};const note=card.querySelector('[aria-label="Highlight note"]');note.value='Why this matters';note.dispatchEvent(new Event('input'));card.querySelector('.save-note').click();})()`,
       );
       await until(
         async () =>
           (await send({ type: "export" })).backup.annotations.find(
             (a) => a.id === reviewRow.id,
-          )?.review?.enabled,
+          )?.note === "Why this matters",
       );
-      const learningBackup = (await send({ type: "export" })).backup;
-      assert.equal(learningBackup.version, 5);
-      assert.equal(
-        learningBackup.annotations.find((a) => a.id === reviewRow.id).note,
-        "Why this matters",
+      await until(() =>
+        evaluate(sidebar, `${reviewCardIn(".current")}?.querySelector('.card-note')?.textContent==='Why this matters'`),
       );
+      // Selecting shows the bar; Copy or export previews the exact output.
       await evaluate(
         sidebar,
-        `(() => {const input=document.querySelector('.current .select-highlight input');input.checked=true;input.dispatchEvent(new Event('change'));[...document.querySelectorAll('.selected-reuse button')].find(b=>b.textContent==='Preview selected highlights').click();})()`,
+        `(() => {const input=${reviewCardIn(".current")}.querySelector('.select-highlight input');input.checked=true;input.dispatchEvent(new Event('change'));})()`,
+      );
+      await until(() => evaluate(sidebar, `!document.querySelector('.selected-reuse').hidden`));
+      await evaluate(
+        sidebar,
+        `[...document.querySelectorAll('.selected-reuse button')].find(b=>b.textContent==='Copy or export').click()`,
       );
       await until(() =>
         evaluate(
@@ -1407,102 +1409,44 @@ try {
       );
       await evaluate(
         sidebar,
-        `[...document.querySelectorAll('.selected-reuse button')].find(b=>b.textContent==='Close preview').click(); [...document.querySelectorAll('.view-navigation button')].find(b=>b.textContent==='Colours').click()`,
+        `[...document.querySelectorAll('.selected-reuse button')].find(b=>b.textContent==='Close preview').click(); [...document.querySelectorAll('.view-navigation button')].find(b=>b.textContent==='Library').click()`,
       );
-      // Another saved highlight shares this quote and colour; the review
-      // fixture is the oldest (createdAt 1), so it is the last card.
-      const reviewCards = `[...document.querySelectorAll('.colours-view .highlight-card')].filter(c=>c.querySelector('.quote').textContent===${JSON.stringify(reviewRow.anchor.exact)})`;
-      const reviewCard = `${reviewCards}.at(-1)`;
-      await until(() =>
-        evaluate(sidebar, `!!document.querySelector('.colours-view .colour-choice')`),
+      // Library: filter by the fixture's colour chip, archive and restore.
+      const reviewHex = colorValue(reviewRow.color);
+      const reviewPlain = colorName(
+        COLORS.find((preset) => colorValue(preset) === reviewHex) || reviewHex,
       );
-      await evaluate(
-        sidebar,
-        `(() => {const choice=[...document.querySelectorAll('.colours-view .colour-row')].find(r=>r.style.getPropertyValue('--row-colour')===${JSON.stringify(colorValue(reviewRow.color))}).querySelector('.colour-choice'); if (choice.getAttribute('aria-pressed')!=='true') choice.click();})()`,
-      );
-      await until(() => evaluate(sidebar, `!!${reviewCard}`));
-      const before = await evaluate(sidebar, `${reviewCards}.length`);
-      await evaluate(sidebar, `${reviewCard}.querySelector('.archive-highlight').click()`);
+      const chipFor = (name) =>
+        `[...document.querySelectorAll('.colour-chips .chip')].find(c=>c.querySelector('.chip-name').textContent===${JSON.stringify(name)})`;
+      await until(() => evaluate(sidebar, `!!${chipFor(reviewPlain)}`));
+      await evaluate(sidebar, `${chipFor(reviewPlain)}.click()`);
+      await until(() => evaluate(sidebar, `!!${reviewCardIn(".library-view")}`));
+      const libraryCards = `[...document.querySelectorAll('.library-view .highlight-card')].filter(c=>c.querySelector('.quote').textContent===${JSON.stringify(reviewRow.anchor.exact)}).length`;
+      const before = await evaluate(sidebar, libraryCards);
+      await evaluate(sidebar, `${reviewCardIn(".library-view")}.querySelector('.menu-item.archive-highlight').click()`);
       await until(async () =>
-        (await evaluate(sidebar, `${reviewCards}.length`)) === before - 1 &&
+        (await evaluate(sidebar, libraryCards)) === before - 1 &&
         (await send({ type: "export" })).backup.annotations.find((a) => a.id === reviewRow.id).archived,
       );
-      await evaluate(
-        sidebar,
-        `(() => {const select=document.querySelector('[aria-label="Archive filter"]');select.value='archived';select.dispatchEvent(new Event('change'));})()`,
-      );
+      await evaluate(sidebar, `${chipFor("Archived")}.click()`);
       await until(() =>
         evaluate(
           sidebar,
-          `${reviewCard}?.querySelector('.archive-highlight').textContent==='Restore highlight'`,
+          `${reviewCardIn(".library-view")}?.querySelector('.archive-highlight').textContent==='Restore highlight'`,
         ),
       );
-      await evaluate(
-        sidebar,
-        `${reviewCard}.querySelector('.archive-highlight').click()`,
-      );
+      await evaluate(sidebar, `${reviewCardIn(".library-view")}.querySelector('.archive-highlight').click()`);
       await until(
         async () =>
           !(await send({ type: "export" })).backup.annotations.find(
             (a) => a.id === reviewRow.id,
           ).archived,
       );
+      await evaluate(sidebar, `${chipFor("Archived")}.click()`);
+      // Colour names from the header menu; the name then labels the cards.
       await evaluate(
         sidebar,
-        `[...document.querySelectorAll('.view-navigation button')].find(b=>b.textContent==='Review').click()`,
-      );
-      await until(() =>
-        evaluate(
-          sidebar,
-          `[...document.querySelectorAll('.review-view button')].some(b=>b.textContent==='Review up to 5 due highlights'&&!b.disabled)`,
-        ),
-      );
-      await evaluate(
-        sidebar,
-        `[...document.querySelectorAll('.review-view button')].find(b=>b.textContent==='Review up to 5 due highlights').click()`,
-      );
-      await until(() =>
-        evaluate(
-          sidebar,
-          `document.querySelector('.recall-question')?.textContent === 'What does this passage say?'`,
-        ),
-      );
-      const recallShot = await command("Page.captureScreenshot", {}, sidebar);
-      await writeFile(
-        join(work, "review-question.png"),
-        Buffer.from(recallShot.data, "base64"),
-      );
-      await evaluate(
-        sidebar,
-        `[...document.querySelectorAll('.review-view button')].find(b=>b.textContent==='Reveal passage and answer').click()`,
-      );
-      await until(() =>
-        evaluate(
-          sidebar,
-          `![...document.querySelectorAll('.review-view button')].find(b=>b.textContent==='Remembered').closest('[hidden]')`,
-        ),
-      );
-      await evaluate(
-        sidebar,
-        `[...document.querySelectorAll('.review-view button')].find(b=>b.textContent==='Remembered').click()`,
-      );
-      await until(
-        async () =>
-          (await send({ type: "export" })).backup.reviewEvents.length === 1,
-      );
-      assert.equal(
-        (await send({ type: "export" })).backup.annotations.find(
-          (a) => a.id === reviewRow.id,
-        ).anchor.exact,
-        reviewRow.anchor.exact,
-      );
-      await evaluate(
-        sidebar,
-        `[...document.querySelectorAll('.view-navigation button')].find(b=>b.textContent==='Colours').click(); const archive=document.querySelector('[aria-label="Archive filter"]');archive.value='active';archive.dispatchEvent(new Event('change'));`,
-      );
-      const reviewHex = colorValue(reviewRow.color);
-      const reviewPlain = colorName(
-        COLORS.find((preset) => colorValue(preset) === reviewHex) || reviewHex,
+        `(()=>{document.querySelector('.app-header .menu-button').click();[...document.querySelectorAll('.app-header .menu-item')].find(b=>b.textContent==='Colour names').click();})()`,
       );
       await until(() =>
         evaluate(sidebar, `!!document.querySelector(${JSON.stringify(`.colours-view [aria-label="Name ${reviewPlain}"]`)})`),
@@ -1514,8 +1458,9 @@ try {
       await until(
         async () => (await send({ type: "export" })).backup.colourLabels?.[reviewHex] === "Ideas",
       );
+      await evaluate(sidebar, `[...document.querySelectorAll('.colours-view button')].find(b=>b.textContent==='Done').click()`);
       await until(() =>
-        evaluate(sidebar, `${reviewCard}?.querySelector('.card-colour-name').textContent==='Ideas'`),
+        evaluate(sidebar, `${reviewCardIn(".library-view")}?.querySelector('.card-colour-name').textContent==='Ideas'`),
       );
       await evaluate(sidebar, `window.scrollTo(0,0)`);
       for (const theme of ["light", "dark"]) {
@@ -1525,32 +1470,22 @@ try {
           sidebar,
         );
         const shot = await command("Page.captureScreenshot", {}, sidebar);
-        await writeFile(
-          join(work, `colours-${theme}.png`),
-          Buffer.from(shot.data, "base64"),
-        );
+        await writeFile(join(work, `library-${theme}.png`), Buffer.from(shot.data, "base64"));
       }
       await command("Emulation.setEmulatedMedia", { features: [] }, sidebar);
-      assert.ok(
-        (await send({ type: "export" })).backup.annotations.some(
-          (a) => a.id === reviewRow.id,
-        ),
-      );
+      await evaluate(sidebar, `${chipFor("All")}.click(); [...document.querySelectorAll('.view-navigation button')].find(b=>b.textContent.startsWith('This page')).click()`);
       console.log(
-        "PASS: Colours view lists colours, names one, shows the name on cards and includes it in backups.",
-      );
-      console.log(
-        "PASS: installed editor, atomic note/review save, Colours view archive/restore, selected-output preview, recall reveal and persisted review event.",
+        "PASS: installed redesigned sidebar: card menu, note save, selection bar and preview, Library chips with archive/restore, Colour names labelling cards and backups.",
       );
       const deletionRows = [1, 2, 3].map(n => ({ ...reviewRow, id: `search-delete-${n}`, note: '', anchor: {exact:'Search deletion fixture',prefix:'',suffix:'',start:0,end:23} }));
       for (const annotation of deletionRows) assert.equal((await send({type:'save', conversation:annotation.conversation, annotation})).ok, true);
-      await evaluate(sidebar, `[...document.querySelectorAll('.selected-reuse button')].find(b=>b.textContent==='Clear selection').click(); const input=document.querySelector('#highlight-search');input.value='Search deletion fixture';input.dispatchEvent(new Event('input',{bubbles:true}));window.scrollTo(0,0)`);
+      await evaluate(sidebar, `document.querySelector('.selected-reuse .clear-selection').click(); const input=document.querySelector('#highlight-search');input.value='Search deletion fixture';input.dispatchEvent(new Event('input',{bubbles:true}));window.scrollTo(0,0)`);
       await until(() => evaluate(sidebar, `document.querySelectorAll('.search-result').length===3`));
       const deletionShot = await command('Page.captureScreenshot', {}, sidebar);
       await writeFile(join(work,'search-deletion.png'),Buffer.from(deletionShot.data,'base64'));
       await evaluate(sidebar, `document.querySelector('.search-result .editor').open=true`);
       await until(() => evaluate(sidebar, `!!document.querySelector('.search-result .remove')`));
-      assert.equal(await evaluate(sidebar, `!document.querySelector('.search-result .collection-picker') && !!document.querySelector('.search-result .review-editor') && !!document.querySelector('.search-result .saved-context')`), true);
+      assert.equal(await evaluate(sidebar, `!document.querySelector('.search-result .collection-picker') && !document.querySelector('.search-result .review-editor') && !!document.querySelector('.search-result .saved-context')`), true);
       await until(() => evaluate(sidebar, `document.querySelector('.search-result .save-note').disabled===false`));
       const searchNote = 'Full note saved through the shared search card. '.repeat(10);
       await evaluate(sidebar, `const note=document.querySelector('.search-result [aria-label="Highlight note"]');note.value=${JSON.stringify(searchNote)};note.dispatchEvent(new Event('input'));document.querySelector('.search-result .save-note').click()`);

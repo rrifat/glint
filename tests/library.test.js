@@ -135,7 +135,7 @@ test("on-demand library migration preserves records and tracks custom-colour wri
   }
 });
 
-test("sidebar loads groups on demand, bounds cards, and preserves focused note drafts through refresh", async () => {
+test("sidebar loads the library only on demand, bounds cards, and preserves focused note drafts through refresh", async () => {
   const dom = new JSDOM('<div id="app"></div>', {
     url: "https://extension.local/sidebar.html",
     runScripts: "outside-only",
@@ -254,27 +254,31 @@ test("sidebar loads groups on demand, bounds cards, and preserves focused note d
     editor.querySelector(".save-note").click();
     await settle();
     assert.equal(rows[29].note, "Unfinished thought");
-    w.document.querySelector(".library").open = true;
-    await settle();
-    assert.equal(
-      w.document.querySelector(".site-label strong").textContent,
-      "chatgpt.com",
-    );
+    assert.equal(libraryReads, 0, "the library is not read until Library opens");
     assert.ok(!reads.includes(`annotations:${other}`));
-    w.document.querySelector(".website").open = true;
+    const tab = (label) =>
+      [...w.document.querySelectorAll(".view-navigation button")]
+        .find((button) => button.textContent.startsWith(label))
+        .click();
+    tab("Library");
     await settle();
-    w.document.querySelector(".conversation").open = true;
     await settle();
     assert.ok(reads.includes(`annotations:${other}`));
-    assert.equal(w.document.querySelectorAll("article").length, 26);
+    const cards = w.document.querySelectorAll(".library-view article");
+    assert.equal(cards.length, 1);
     assert.equal(
-      w.document.querySelector(".conversation-title").textContent,
-      "<script>Unsafe title</script>",
+      cards[0].querySelector(".card-source").textContent,
+      "chatgpt.com · <script>Unsafe title</script>",
     );
     assert.equal(w.document.querySelectorAll("script").length, 0);
-    w.document.querySelector(".conversation").open = false;
+    tab("This page");
     await settle();
-    assert.equal(w.document.querySelectorAll("article").length, 25);
+    assert.equal(
+      w.document.querySelectorAll(".library-view article").length,
+      0,
+      "leaving Library releases its cards",
+    );
+    assert.equal(w.document.querySelectorAll(".current article").length, 25);
   } finally {
     w.close();
   }

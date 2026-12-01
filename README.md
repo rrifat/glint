@@ -44,23 +44,22 @@ JSON preserves quote/context/offset anchors, conversation and message identity, 
 
 Export/import is manual transfer, not ongoing synchronization. Browser-managed `storage.sync` is not a shared Firefox–Chromium store, and [Chrome limits it to about 100 KB total / 8 KB per item](https://developer.chrome.com/docs/extensions/reference/api/storage). Optional local sync uses a shared SQLite database on your Mac and an on-demand native helper, with durable queues and conflict/deletion handling. No server, cloud SDK, analytics or background polling has been added. See [setup and failure behaviour](docs/local-sync.md).
 
-## Save and use any highlight
+## The panel: This page and Library
 
-Glint supports research, technical explanations, ideas, writing and language learning. Saving a highlight does not require a category or review question. Open **Source and context** to inspect the original page and captured snapshot. In **Edit highlight**, use the **Note & colour** and **Review** tabs to work on one section at a time. Add **Your note or takeaway**, or write an optional **Review question** about any fact, idea or explanation. Leave the answer blank to reveal the original passage. **Save changes** saves the note and review question together.
+The popup (toolbar button) and the sidebar share one design: content first, each colour as an identity, controls on demand.
 
-**Note & colour** opens first. Switching tabs keeps drafts, and automatic refresh preserves the active tab and focused field. **Save changes** and **Discard changes** apply to the note and the review question. Glint does not generate summaries, automatic takeaways or semantic library search.
+- **Header:** Glint, **Search** and a **⋯** menu with **Colour names**, **Link saved highlights to this page**, **Export & transfer**, **Sync on this Mac** and (in the sidebar) **Close sidebar**.
+- **This page** lists the current page's highlights. **Library** lists highlights from every saved page, most recently used pages first, in batches of 25; it reads other pages only when opened and releases them when you leave it.
+- **Colour chips** under the tabs filter by colour, with counts for the current view; **All** clears the filter and **Archived** shows archived highlights instead. Search follows the same filters.
+- **Cards** show the colour's name (or plain colour), the quote highlighted in its colour, your note if any, and the saving time or source page. Click the quote to go to the passage. The card's **⋯** menu offers **Edit note and colour**, **Select**, **Source and context**, **Open original page**, **Archive/Restore highlight** and **Remove highlight**.
+- **Selecting** a card (from its menu) shows a bar at the bottom with the count, **Copy or export** (source-linked copy, AI-ready copy or Markdown, previewed exactly), **Clear** and **Delete** (with confirmation, including selections outside the current view).
+- **The popup** is a quick glance: this page's highlights grouped by colour name, with **Open sidebar** and **Library**.
 
-Select saved passages for reuse in writing or research using the existing source-linked copy/export controls.
+Saving a highlight never requires a category or note. Glint does not generate summaries, automatic takeaways or semantic library search. Review was removed on 2026-12-01; review settings saved by earlier versions stay stored, synced and backed up, and saving a note leaves them unchanged.
 
-## Find highlights by colour
+### Colour names
 
-Choose **Colour** below Sources / Colours / Review to filter the current conversation, saved websites and search results. Combine it with **Show → Active / Archived / All highlights**. Filtering happens before the 25-card batches; counts reflect the filter. Review keeps its existing due-card workflow and hides these browsing filters.
-
-Preset colours and their identical custom hex values match together. The menu includes custom colours found in the current conversation; focusing it also reads the saved-library colour index on demand. **Clear colour filter** restores All colours. Selected highlights remain selected across filter changes, with the existing outside-view count and explicit bulk-deletion confirmation.
-
-### Colours
-
-Each colour can stand for something. Open **Colours** to see every colour you use, with its name and highlight count. Choose a colour to see its highlights from every saved site; choose it again, or **Clear colour filter**, to go back to the list. Select **Name** (or **Rename**) beside a colour to call it, for example, Ideas, To try or Quotes, and **Save**. An empty name clears it. In the page toolbox, open **More colours → Edit**, then use **Name a colour**; it starts on the colour of the highlight you clicked. Names appear on highlight cards, in swatch tooltips and in the colour menus.
+Each colour can stand for something. Open **⋯ → Colour names** to see every colour you use with its name and count. **Name** (or **Rename**) a colour, for example Ideas, To read or Quotes, and **Save**; an empty name clears it. Choosing a colour there filters by it. In the page toolbox, pointing at a colour shows its name, a saved highlight shows its colour's name, and **More colours → Edit → Name a colour** names colours where you pick them. On a saved highlight, the pencil button (**Add a note** / **Edit note**) opens a note box inside the toolbox; **Save note** (or ⌘/Ctrl+Enter) saves it without leaving the page.
 
 Names never recolour or rewrite highlights. They sync between browsers through **Sync on this Mac** (Glint for Mac must be updated too, as described under the schema notes below) and are included in JSON backups. An import keeps any name already set in the receiving browser. Toolbar pins stay per browser. Library colour counts are derived metadata, upgraded on demand without changing annotation records.
 
@@ -70,8 +69,8 @@ Topics were removed in favour of colour names. Topic data saved by earlier versi
 
 Learn English (study sheets, **Use your AI assistant**, language discovery) and the optional local AI model setup were removed on 2026-11-30. None of them passed Glint's usefulness checks. Existing data is kept unchanged:
 
-- Study sheets, their review cards and card history stay inside the saved highlights. They are included in JSON backups (format 6) and Mac sync, and appear in selected-passage output. They can no longer be edited, and their cards are no longer queued in **Review**.
-- Review questions and answers generated by the earlier local model stay editable and reviewable. Review labels them as generated by an earlier Glint version.
+- Study sheets, their review cards and card history stay inside the saved highlights. They are included in JSON backups (format 6) and Mac sync, and appear in selected-passage output. They can no longer be edited, and there are no review sessions for their cards.
+- Review questions and answers, including ones generated by the earlier local model, stay stored, synced and backed up unchanged; Review itself was removed on 2026-12-01.
 - Mac sync keeps the study-sheet compatibility rules described in [local sync](docs/local-sync.md#study-sheet-compatibility).
 
 Glint for Mac no longer installs or manages local models. Model files and browser registrations from an earlier setup are left in place; see [removing earlier local model files](#removing-earlier-local-model-files). The last version with these features is tagged `archive/ai-learning-2026-11-30`.
@@ -92,13 +91,11 @@ Delete a saved custom colour in the page palette through **More colours → Edit
 
 Click coloured text (or select it again) to change its colour or use the **Remove highlight** trash button. Its name is available to assistive technology and as a tooltip. If several highlights overlap, the action applies to all of them. This removes highlights; there is no undo history.
 
-The popup and sidebar keep the current conversation first, with its website clearly visible. **Search saved highlights** finds words in saved quotes, notes, page titles, URLs and document names across the local library. Words can appear in a different order, minor spelling mistakes are tolerated, and common connecting words such as “of” are ignored in longer queries. Search is local text matching, not a semantic or AI search for related ideas. Results show their source and appear in batches of 25; clearing search returns to the browsing view. Search results use the same highlight cards as browsing: expand **Source and context** or **Edit highlight** to manage notes, review settings, colour and **Remove**. Open editors and drafts survive result refreshes. **Select shown results** selects the loaded results; **Delete selected highlights** deletes the selected records after confirmation, including selections outside the current search or view. If a write fails, deletion stops and the remaining selections stay available for retry. Expand **Saved websites**, then a website and conversation to browse other highlights. Cards show a compact quote; expand **Edit highlight** for colour, custom colour, Remove, notes and review settings. Choose **Save changes** to save the note and review settings together. Unsaved drafts and focus survive automatic refreshes. Drafts stay on this device across panel closure and extension reload, and are cleared by saving or discarding changes; they are excluded from normal backups and sync. Current-conversation quotes jump to the passage. Opening a result from another conversation opens its saved page and asks the loaded content script to jump; the opened page shows an unresolved message if its text is missing, changed or unloaded.
+**Search** finds words in saved quotes, notes, page titles, URLs and document names across the local library. Words can appear in a different order, minor spelling mistakes are tolerated, and common connecting words such as “of” are ignored in longer queries. Search is local text matching, not a semantic or AI search. Results use the same cards as browsing and appear in batches of 25; clearing search returns to the view. Open editors and drafts survive result refreshes. **Select shown results** selects the loaded results. Unsaved note drafts and focus survive automatic refreshes and stay on this device across panel closure and extension reload; they are excluded from backups and sync. Opening a result from another page opens it and asks the page to jump to the passage; the page shows a message if its text is missing, changed or unloaded.
 
-If Glint says its background needs an update, reload the installed extension from your browser’s Extensions page, close and reopen Glint, and refresh existing web pages. Updating files on disk alone can leave an older background script running. Glint checks feature support before saving note/review changes and keeps drafts when the running background needs reloading.
+If Glint says its background needs an update, reload the installed extension from your browser’s Extensions page, close and reopen Glint, and refresh existing web pages. Updating files on disk alone can leave an older background script running.
 
-Use **Sources**, **Colours**, and **Review** to switch between source browsing, colour browsing, and recall practice. Each section has its own accent colour in light and dark themes.
-
-The default view reads only the current conversation and initially renders up to 25 cards. **Show 25 more** reveals another batch. Other conversations load when expanded and release their rows when collapsed. Search runs in the sidebar only when used, scans one saved conversation at a time, and returns up to 25 results per batch without retaining a full-library text index. The first search or opening of Saved websites builds a local summary index from existing records without changing them; later writes maintain it. Website labels use local text badges and make no favicon requests. The sidebar follows the system light/dark theme.
+This page reads only the current page's highlights and initially renders up to 25 cards. Library counts come from a local summary index built on demand from existing records without changing them; only pages holding matching highlights are read. Search scans one saved page at a time without retaining a full-library text index. The panel follows the system light/dark theme.
 
 After updating the extension, run `npm run build`, reload the extension in `about:debugging`, then reload any pages that were already open. Close an already-open sidebar once; the toolbar now uses a popup and installation no longer opens the sidebar automatically. This controls the extension's panel, not Zen's own tab/sidebar toolbar.
 
@@ -156,7 +153,7 @@ Verified on macOS 14.8.9 with Helium 0.16.6.1 / Chromium 152.0.7977.82: installe
 - Check palette placement near viewport edges and keyboard focus, including the native colour picker.
 - Expand a card, switch editor tabs, change colour, add a note and choose **Save changes**; verify after reload. Check removal separately.
 - Edit a note while another highlight changes; confirm focus and the unsaved draft survive.
-- Expand Saved websites and multiple conversations; confirm counts, grouping and Show 25 more.
+- Open Library with several saved pages; confirm chip counts, colour filtering and Show 25 more.
 - Navigate between conversations without a full page reload; verify sidebar and page highlights switch.
 - Replace a highlighted message DOM node, and remove/reinsert it; verify automatic restoration.
 - Test ChatGPT, Claude, Gemini and DeepSeek against current signed-in pages, including long lazy-loaded conversations and provider/project URL changes.

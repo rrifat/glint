@@ -16,14 +16,17 @@ function harness(options = {}) {
   w.Element.prototype.attachShadow = function (opts) {
     return (ui = attach.call(this, opts));
   };
-  const calls = { save: [], remove: [], organise: [], error: [] };
+  const calls = { save: [], remove: [], note: [], error: [] };
   let colors = options.colors ?? [];
   let pins = options.pins ?? null;
   let labels = options.labels ?? {};
   const toolbox = createSelectionToolbox({
     onSave: (color) => calls.save.push(color),
     onRemove: () => calls.remove.push(true),
-    onOrganise: (id) => calls.organise.push(id),
+    onNote: async (id, note) => {
+      if (options.failNote) throw new Error("note write failed");
+      calls.note.push([id, note]);
+    },
     onError: (error) => calls.error.push(error),
     onRequestDismiss: () => calls.dismiss?.push(true),
     loadColors: async () => [...colors],
@@ -90,7 +93,7 @@ test("renders common and extra swatches and reflects edited colours", () => {
   }
 });
 
-test("labels multi-selection removal and offers one organise target per row", () => {
+test("labels multi-selection removal and offers a note for one chosen highlight", () => {
   const h = harness();
   try {
     h.toolbox.show({
@@ -112,7 +115,7 @@ test("labels multi-selection removal and offers one organise target per row", ()
     );
     select.value = "b";
     h.ui.querySelector(".organise-saved button").click();
-    assert.deepEqual(h.calls.organise, ["b"]);
+    assert.equal(h.ui.querySelector(".note-panel").hidden, false);
   } finally {
     h.close();
   }
@@ -401,6 +404,93 @@ test("a failed name write keeps the typed name and reports the error", async () 
     await settle();
     assert.equal(nameRow.querySelector("input").value, "Ideas");
     assert.match(h.calls.error[0].message, /name write failed/);
+  } finally {
+    h.close();
+  }
+});
+
+test("pointing at a colour names it, a saved highlight shows its colour as a named pill, and Add a note opens its editor", async () => {
+  const h = harness({ colors: ["#aabbcc"], labels: { "#ffd600": "Ideas" } });
+  try {
+    await settle();
+    h.toolbox.show({ rect: { left: 0, bottom: 0 } });
+    await settle();
+    const tip = h.ui.querySelector(".name-tip");
+    const yellow = h.ui.querySelector('.toolbar .swatch[data-color="yellow"]');
+    yellow.dispatchEvent(new h.w.Event("pointerenter"));
+    assert.equal(tip.hidden, false);
+    assert.equal(tip.textContent, "Ideas");
+    yellow.dispatchEvent(new h.w.Event("pointerleave"));
+    assert.equal(tip.hidden, true);
+    h.ui.querySelector('.toolbar .swatch[data-color="blue"]').dispatchEvent(new h.w.Event("focus"));
+    assert.equal(tip.textContent, "Blue", "an unnamed colour shows its own name");
+    // New selection: no pill, no note button.
+    assert.equal(h.ui.querySelector(".current-colour").hidden, true);
+    assert.equal(h.ui.querySelector(".note-button").hidden, true);
+
+    h.toolbox.show({
+      rect: { left: 0, bottom: 0 },
+      editing: [{ id: "a", color: "yellow", note: "", anchor: { exact: "Saved" } }],
+    });
+    await settle();
+    const pill = h.ui.querySelector(".current-colour");
+    assert.equal(pill.hidden, false);
+    assert.equal(pill.textContent, "Ideas");
+    assert.equal(yellow.hidden, true, "the pill replaces its own swatch");
+    const note = h.ui.querySelector(".note-button");
+    assert.equal(note.hidden, false);
+    assert.equal(note.getAttribute("aria-label"), "Add a note");
+    assert.equal(h.ui.querySelector(".organise-saved").hidden, true);
+    // The note is written in the toolbox and saved without leaving the page.
+    note.click();
+    const panel = h.ui.querySelector(".note-panel");
+    assert.equal(panel.hidden, false);
+    assert.equal(note.getAttribute("aria-expanded"), "true");
+    const field = panel.querySelector("textarea");
+    assert.equal(h.ui.activeElement, field);
+    let leaked = false;
+    h.w.document.addEventListener("keydown", () => (leaked = true));
+    field.value = "  Worth citing  ";
+    field.dispatchEvent(new h.w.KeyboardEvent("keydown", { key: "a", bubbles: true, composed: true }));
+    assert.equal(leaked, false, "keystrokes stay out of the page");
+    field.dispatchEvent(new h.w.KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }));
+    await settle();
+    assert.deepEqual(h.calls.note, [["a", "Worth citing"]]);
+    assert.equal(panel.hidden, true);
+    assert.match(h.ui.querySelector(".status").textContent, /Note saved/);
+    assert.equal(note.getAttribute("aria-label"), "Edit note");
+
+    h.toolbox.show({
+      rect: { left: 0, bottom: 0 },
+      editing: [{ id: "b", color: "#aabbcc", note: "Kept", anchor: { exact: "Other" } }],
+    });
+    await settle();
+    assert.equal(pill.textContent, "#aabbcc");
+    assert.equal(yellow.hidden, false);
+    assert.equal(note.getAttribute("aria-label"), "Edit note");
+  } finally {
+    h.close();
+  }
+});
+
+test("a failed note save keeps the note box open with the text", async () => {
+  const h = harness({ failNote: true });
+  try {
+    h.toolbox.show({
+      rect: { left: 0, bottom: 0 },
+      editing: [{ id: "a", color: "yellow", note: "", anchor: { exact: "Saved" } }],
+    });
+    await settle();
+    h.ui.querySelector(".note-button").click();
+    const panel = h.ui.querySelector(".note-panel");
+    panel.querySelector("textarea").value = "Keep me";
+    panel.querySelector(".note-save").click();
+    await settle();
+    assert.equal(panel.hidden, false);
+    assert.equal(panel.querySelector("textarea").value, "Keep me");
+    assert.match(h.calls.error[0].message, /note write failed/);
+    panel.querySelector(".note-cancel").click();
+    assert.equal(panel.hidden, true);
   } finally {
     h.close();
   }

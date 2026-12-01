@@ -48,12 +48,18 @@ button,input{font:inherit;box-sizing:border-box}button{cursor:pointer}button:foc
 .custom input[type=text],.joined input[type=text]{flex:1;min-width:0;height:100%;padding:0 9px;border:0;background:transparent;color:var(--ink);font:12px/1.4 ui-monospace,monospace}.custom input[type=text]:focus-visible,.joined input[type=text]:focus-visible{outline:none}.custom input[aria-invalid=true]{color:var(--danger)}
 .apply,.save-name{flex:none;border:0;background:var(--focus);color:#182538;padding:0 13px;font-size:11px;font-weight:700}:is(.apply,.save-name):hover{background:#c6dbff}
 .organise-saved{border-top:1px solid var(--line);margin-top:12px;padding-top:10px;display:flex;gap:6px;flex-wrap:wrap}.organise-saved button,.organise-saved select{background:var(--raised);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:6px}.organise-saved select{max-width:100%}
+.name-tip{position:fixed;z-index:2147483647;transform:translate(-50%,-100%);padding:4px 9px;border-radius:7px;background:#171a20;color:#fff;font:600 12px/1.4 system-ui;white-space:nowrap;pointer-events:none;box-shadow:0 4px 12px #0d152340}
+.current-colour{display:inline-flex;align-items:center;gap:7px;flex:none;height:30px;padding:0 11px 0 6px;border-radius:15px;background:var(--raised);color:var(--ink);font-size:12px;font-weight:600;max-width:140px}.current-colour span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.current-dot{flex:none;width:18px;height:18px;border-radius:50%;border:1px solid #0005;background:var(--swatch)}
+.note-button{display:grid;place-items:center;flex:none;width:32px;height:32px;padding:0;border:0;border-radius:7px;background:transparent;color:var(--muted)}.note-button:hover{background:var(--raised);color:var(--ink)}.note-button svg{width:16px;height:16px;pointer-events:none}
+.note-panel{display:flex;flex-direction:column;gap:8px;min-width:260px;max-width:calc(100vw - 32px);box-sizing:border-box;border-top:1px solid var(--line);padding:10px 12px 12px}
+.note-field{width:100%;min-height:68px;box-sizing:border-box;resize:vertical;padding:8px 9px;border:1px solid var(--line);border-radius:8px;background:var(--raised);color:var(--ink);font:13px/1.45 system-ui}.note-field:focus-visible{outline:none;border-color:var(--focus)}
+.note-actions{display:flex;justify-content:flex-end;gap:6px}.note-actions button{height:30px;padding:0 12px;border-radius:7px;font-size:12px;font-weight:600}.note-cancel{border:1px solid var(--line);background:transparent;color:var(--ink)}.note-save{border:0;background:var(--focus);color:#182538}.note-save:hover{background:#c6dbff}
 .status{position:fixed;bottom:20px;left:20px;max-width:min(380px,calc(100vw - 40px));background:#252d38;color:#f4f7fb;border:1px solid #546173;padding:9px 15px;border-radius:18px;box-shadow:0 10px 28px #0d152340;font:13px/1.4 system-ui;z-index:2147483647;box-sizing:border-box}[hidden]{display:none!important}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 @media(prefers-color-scheme:dark){.palette{--surface:#252d38;--raised:#374251;--line:#546173;box-shadow:0 18px 44px #0009,0 3px 10px #0006}}
 @media(max-width:300px){.toolbar{flex-wrap:wrap}.toolbar .swatches{flex:1}.divider{display:none}}
 @media(forced-colors:active){.swatch,.add-colour,.delete-saved-colour{forced-color-adjust:none}}
-</style><div class="palette" role="group" aria-label="Highlight controls" hidden><div class="toolbar"><button type="button" class="drag-handle" aria-label="Move highlight toolbox" title="Drag to move, or focus and use arrow keys"><svg viewBox="0 0 12 16" fill="currentColor" aria-hidden="true"><circle cx="4" cy="4" r="1"/><circle cx="8" cy="4" r="1"/><circle cx="4" cy="8" r="1"/><circle cx="8" cy="8" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="8" cy="12" r="1"/></svg></button><span class="divider" aria-hidden="true"></span><div class="swatches" role="group" aria-label="Toolbar highlight colours"></div><span class="divider" aria-hidden="true"></span><button type="button" class="custom-toggle" aria-label="More highlight colours" title="More colours" aria-expanded="false"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></button></div><div class="palette-details" hidden><div class="grid extra-swatches" role="group" aria-label="More highlight colours"></div><div class="colours-head"><div class="caption" id="your-colours">Your colours</div><button type="button" class="edit-colours" aria-pressed="false" aria-label="Edit your colours">Edit</button></div><div class="grid saved-swatches" role="group" aria-labelledby="your-colours"></div><p class="edit-hint" hidden>Pin up to three to the toolbar. Deleting a colour keeps your highlights.</p><div class="name-colour" hidden><span class="caption">Name a colour</span><div class="name-target"><span class="name-swatch" aria-hidden="true"></span><select aria-label="Colour to name"></select></div><div class="joined name-field"><input type="text" maxlength="64" placeholder="e.g. Ideas" aria-label="Colour name" spellcheck="false"><button type="button" class="save-name">Save</button></div></div><div class="custom" hidden><input type="color" value="#ffe082" aria-label="Custom colour picker"><input type="text" value="#ffe082" aria-label="Custom colour hex code" spellcheck="false" maxlength="7"><button type="button" class="apply" aria-label="Apply and save custom colour">Apply</button></div></div></div><div class="status" role="status" hidden></div>`;
+</style><div class="palette" role="group" aria-label="Highlight controls" hidden><div class="toolbar"><button type="button" class="drag-handle" aria-label="Move highlight toolbox" title="Drag to move, or focus and use arrow keys"><svg viewBox="0 0 12 16" fill="currentColor" aria-hidden="true"><circle cx="4" cy="4" r="1"/><circle cx="8" cy="4" r="1"/><circle cx="4" cy="8" r="1"/><circle cx="8" cy="8" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="8" cy="12" r="1"/></svg></button><span class="divider" aria-hidden="true"></span><span class="current-colour" hidden><span class="current-dot" aria-hidden="true"></span><span class="current-name"></span></span><div class="swatches" role="group" aria-label="Toolbar highlight colours"></div><span class="divider" aria-hidden="true"></span><button type="button" class="custom-toggle" aria-label="More highlight colours" title="More colours" aria-expanded="false"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></button></div><div class="note-panel" hidden><span class="caption" id="note-caption">Note</span><textarea class="note-field" rows="3" aria-labelledby="note-caption" placeholder="Why does this matter?"></textarea><div class="note-actions"><button type="button" class="note-cancel">Cancel</button><button type="button" class="note-save">Save note</button></div></div><div class="palette-details" hidden><div class="grid extra-swatches" role="group" aria-label="More highlight colours"></div><div class="colours-head"><div class="caption" id="your-colours">Your colours</div><button type="button" class="edit-colours" aria-pressed="false" aria-label="Edit your colours">Edit</button></div><div class="grid saved-swatches" role="group" aria-labelledby="your-colours"></div><p class="edit-hint" hidden>Pin up to three to the toolbar. Deleting a colour keeps your highlights.</p><div class="name-colour" hidden><span class="caption">Name a colour</span><div class="name-target"><span class="name-swatch" aria-hidden="true"></span><select aria-label="Colour to name"></select></div><div class="joined name-field"><input type="text" maxlength="64" placeholder="e.g. Ideas" aria-label="Colour name" spellcheck="false"><button type="button" class="save-name">Save</button></div></div><div class="custom" hidden><input type="color" value="#ffe082" aria-label="Custom colour picker"><input type="text" value="#ffe082" aria-label="Custom colour hex code" spellcheck="false" maxlength="7"><button type="button" class="apply" aria-label="Apply and save custom colour">Apply</button></div></div></div><div class="status" role="status" hidden></div><div class="name-tip" aria-hidden="true" hidden></div>`;
 
 const PIN_ICON =
   '<svg class="pin" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16 9V4h1a1 1 0 0 0 0-2H7a1 1 0 0 0 0 2h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"/></svg>';
@@ -69,7 +75,7 @@ const FALLBACK_COLORS = ["blue", "green", "pink"];
 export function createSelectionToolbox({
   onSave,
   onRemove,
-  onOrganise,
+  onNote,
   onError,
   onRequestDismiss,
   loadColors = loadSavedColors,
@@ -107,6 +113,30 @@ export function createSelectionToolbox({
   const nameInput = nameRow.querySelector("input");
   const nameSave = nameRow.querySelector(".save-name");
   let labels = {};
+  const tip = shadow.querySelector(".name-tip");
+  const currentColour = shadow.querySelector(".current-colour");
+  // Pointing at a colour names it; a colour without a name shows its own.
+  // The tag follows its swatch when the toolbox moves.
+  let tipButton = null;
+  function placeTip() {
+    if (!tipButton?.isConnected || tipButton.hidden || palette.hidden)
+      return hideTip();
+    const bounds = tipButton.getBoundingClientRect();
+    tip.style.left = `${bounds.left + bounds.width / 2}px`;
+    tip.style.top = `${bounds.top - 6}px`;
+  }
+  function showTip(button) {
+    if (!active) return;
+    const color = button.dataset.color;
+    tipButton = button;
+    tip.textContent = nameOf(color) || plainName(color);
+    tip.hidden = false;
+    placeTip();
+  }
+  function hideTip() {
+    tipButton = null;
+    tip.hidden = true;
+  }
   const nameOf = (color) => labels[colorValue(color)] || "";
   const plainName = (color) =>
     color.startsWith("#") ? color : colorName(color);
@@ -133,6 +163,10 @@ export function createSelectionToolbox({
     button.title = highlightLabel(color);
     button.setAttribute("aria-label", button.title);
     button.addEventListener("mousedown", (event) => event.preventDefault());
+    for (const type of ["pointerenter", "focus"])
+      button.addEventListener(type, () => showTip(button));
+    for (const type of ["pointerleave", "blur"])
+      button.addEventListener(type, hideTip);
     button.addEventListener("click", () => {
       if (managing && button.classList.contains("saved-swatch"))
         void togglePin(color);
@@ -313,6 +347,17 @@ export function createSelectionToolbox({
     }
     const raw = new Set(currentEditing.map((a) => a.color));
     const value = chosen.size === 1 ? [...chosen][0] : null;
+    // On a saved highlight, its colour is named in a pill instead of a swatch.
+    currentColour.hidden = value === null;
+    if (value !== null) {
+      const color = [...raw][0];
+      currentColour.style.setProperty("--swatch", value);
+      currentColour.querySelector(".current-name").textContent =
+        nameOf(color) || plainName(color);
+      currentColour.title = `This highlight: ${nameOf(color) || plainName(color)}`;
+    }
+    for (const button of barSwatches.querySelectorAll(".swatch"))
+      button.hidden = value !== null && colorValue(button.dataset.color) === value;
     const hiddenChoice =
       value !== null && !barRendered.map(colorValue).includes(value);
     customToggle.dataset.active = String(hiddenChoice);
@@ -413,7 +458,7 @@ export function createSelectionToolbox({
   let manualPosition = null;
   let drag = null;
   function positionPalette() {
-    if (!paletteRect || palette.hidden) return;
+    if (!paletteRect || palette.hidden) return hideTip();
     const bounds = palette.getBoundingClientRect();
     const desired = manualPosition || {
       left: paletteRect.left,
@@ -430,6 +475,7 @@ export function createSelectionToolbox({
     palette.style.left = `${left}px`;
     palette.style.top = `${top}px`;
     if (manualPosition) manualPosition = { left, top };
+    if (tipButton) placeTip();
   }
   function stopDragging() {
     const pointerId = drag?.pointerId;
@@ -531,30 +577,101 @@ export function createSelectionToolbox({
   removeButton.hidden = true;
   removeButton.addEventListener("mousedown", (event) => event.preventDefault());
   removeButton.addEventListener("click", () => onRemove?.());
-  shadow.querySelector(".toolbar").append(removeButton);
+  const noteButton = doc.createElement("button");
+  noteButton.type = "button";
+  noteButton.className = "note-button";
+  noteButton.innerHTML =
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12.5V13h.5L11 5.5 10.5 5 3 12.5ZM9.5 4l2.5 2.5"/></svg>';
+  noteButton.hidden = true;
+  noteButton.addEventListener("mousedown", (event) => event.preventDefault());
+  noteButton.addEventListener("click", () => {
+    if (!notePanel.hidden) closeNote();
+    else if (currentEditing.length === 1) openNote(currentEditing[0].id);
+  });
+  shadow.querySelector(".toolbar").append(noteButton, removeButton);
+
+  // A short note box inside the toolbox, saved without leaving the page.
+  const notePanel = shadow.querySelector(".note-panel");
+  const noteField = notePanel.querySelector(".note-field");
+  const noteSave = notePanel.querySelector(".note-save");
+  let noteTarget = null;
+  function labelNoteButton() {
+    const label = currentEditing[0]?.note ? "Edit note" : "Add a note";
+    noteButton.title = label;
+    noteButton.setAttribute("aria-label", label);
+    noteButton.setAttribute("aria-expanded", String(!notePanel.hidden));
+  }
+  function openNote(id) {
+    const row = currentEditing.find((item) => item.id === id);
+    if (!row) return;
+    noteTarget = row;
+    noteField.value = row.note || "";
+    notePanel.hidden = false;
+    paletteDetails.hidden = true;
+    customToggle.setAttribute("aria-expanded", "false");
+    labelNoteButton();
+    positionPalette();
+    noteField.focus();
+  }
+  function closeNote() {
+    notePanel.hidden = true;
+    noteTarget = null;
+    labelNoteButton();
+    positionPalette();
+  }
+  async function saveNote() {
+    if (!noteTarget) return;
+    const row = noteTarget,
+      value = noteField.value.trim();
+    noteSave.disabled = true;
+    try {
+      await onNote?.(row.id, value);
+      row.note = value;
+      closeNote();
+      notify(value ? "Note saved." : "Note removed.");
+    } catch (error) {
+      onError?.(error);
+    } finally {
+      noteSave.disabled = false;
+    }
+  }
+  noteSave.addEventListener("click", () => void saveNote());
+  notePanel
+    .querySelector(".note-cancel")
+    .addEventListener("click", () => closeNote());
+  noteField.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      void saveNote();
+    } else if (event.key === "Escape") closeNote();
+  });
+  // Pages such as chats grab keystrokes to focus their own input; typing a
+  // note must not reach them.
+  for (const type of ["keydown", "keyup", "keypress", "input"])
+    noteField.addEventListener(type, (event) => event.stopPropagation());
 
   const organiseGroup = doc.createElement("div");
   organiseGroup.className = "organise-saved";
   organiseGroup.hidden = true;
   const organiseTarget = doc.createElement("select");
-  organiseTarget.setAttribute("aria-label", "Saved highlight to organise");
+  organiseTarget.setAttribute("aria-label", "Saved highlight to add a note to");
   const organiseButton = doc.createElement("button");
-  organiseButton.textContent = "Organise highlight…";
+  organiseButton.textContent = "Add a note…";
   organiseGroup.append(organiseTarget, organiseButton);
   paletteDetails.append(organiseGroup);
   organiseButton.addEventListener("click", () => {
     const id =
       currentEditing.length === 1 ? currentEditing[0].id : organiseTarget.value;
     if (!id) {
-      notify("Choose one saved highlight to organise.");
+      notify("Choose one saved highlight first.");
       return;
     }
-    onOrganise?.(id);
+    openNote(id);
   });
 
   const resizeListener = () => positionPalette();
   const blurListener = () => {
-    if (paletteDetails.hidden) onRequestDismiss?.();
+    if (paletteDetails.hidden && notePanel.hidden) onRequestDismiss?.();
   };
   win.addEventListener("resize", resizeListener);
   win.addEventListener("blur", blurListener);
@@ -562,7 +679,11 @@ export function createSelectionToolbox({
   function show({ rect, editing = [] }) {
     if (!active) return;
     currentEditing = editing;
-    organiseGroup.hidden = !currentEditing.length;
+    organiseGroup.hidden = currentEditing.length < 2;
+    noteButton.hidden = currentEditing.length !== 1;
+    notePanel.hidden = true;
+    noteTarget = null;
+    labelNoteButton();
     organiseTarget.hidden = currentEditing.length < 2;
     organiseTarget.replaceChildren();
     if (currentEditing.length > 1) {
@@ -602,6 +723,7 @@ export function createSelectionToolbox({
   }
 
   function hide() {
+    hideTip();
     stopDragging();
     manualPosition = null;
     palette.hidden = true;

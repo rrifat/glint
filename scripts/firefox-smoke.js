@@ -478,7 +478,7 @@ try {
     const target = await zen.evaluate(`(async()=> (await browser.tabs.create({url:${JSON.stringify(sourceURL)}})).id)()`);
     const uuid = await zen.evaluate("new URL(location.href).host");
     await zen.command("WebDriver:Navigate", {url:`moz-extension://${uuid}/sidebar.html?tab=${target}`});
-    await until(()=>zen.evaluate("!!document.querySelector('.highlight-filters')"));
+    await until(()=>zen.evaluate("!!document.querySelector('.colour-chips')"));
     await runEditorSmoke({
       evaluate: zen.evaluate,
       row: { id:"editor-base", conversation:`web:${sourceURL}`, provider:"web", scope:"page", messageId:null, url:sourceURL, title:"Restoration fixture", note:"", color:"yellow", createdAt:Date.now(), anchor:{exact:"Hello world. A saved passage.",prefix:"",suffix:"",start:0,end:28} },

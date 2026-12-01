@@ -70,8 +70,15 @@ export function makeReuse({ showError, deleteHighlights }) {
     open = false;
   const node = element("section", { className: "selected-reuse" });
   const count = element("p", { attrs: { role: "status" } });
-  const clear = element("button", { text: "Clear selection" }),
-    preview = element("button", { text: "Preview selected highlights" });
+  const clear = element("button", {
+      text: "Clear",
+      className: "clear-selection",
+      attrs: { "aria-label": "Clear selection" },
+    }),
+    preview = element("button", {
+      text: "Copy or export",
+      className: "reuse-open",
+    });
   const panel = element("section", { className: "reuse-preview" });
   panel.hidden = true;
   const mode = element("select", { attrs: { "aria-label": "Output format" } });
@@ -111,7 +118,7 @@ export function makeReuse({ showError, deleteHighlights }) {
     deleteBusy = false;
   const deletion = element("button", {
     className: "delete-highlight",
-    text: "Delete selected highlights",
+    text: "Delete",
   });
   const cancelDelete = element("button", { text: "Cancel deletion" });
   cancelDelete.hidden = true;
@@ -122,7 +129,7 @@ export function makeReuse({ showError, deleteHighlights }) {
   deletion.hidden = !deleteHighlights;
   function resetDeletion() {
     deleteTargets = null;
-    deletion.textContent = "Delete selected highlights";
+    deletion.textContent = "Delete";
     cancelDelete.hidden = true;
     deleteStatus.textContent = "";
   }
@@ -144,7 +151,12 @@ export function makeReuse({ showError, deleteHighlights }) {
     const outside = [...selected.keys()].filter(
       (id) => !visible.has(id),
     ).length;
-    count.textContent = `${selected.size} selected across all views · ${outside} outside current view`;
+    count.textContent = outside
+      ? `${selected.size} selected · ${outside} outside current view`
+      : `${selected.size} selected`;
+    // The bar appears only while something is selected or being exported.
+    node.hidden = !selected.size && !open;
+    node.ownerDocument.body?.classList.toggle("selecting", selected.size > 0);
     preview.disabled = clear.disabled = deleteBusy || !selected.size;
     deletion.disabled = deleteBusy || !selected.size;
     cancelDelete.disabled = deleteBusy;

@@ -11,14 +11,14 @@ export function makeSearch({
 }) {
   const node = element("section", { className: "search" });
   const label = element("label", {
-    className: "search-label",
+    className: "search-label visually-hidden",
     text: "Search saved highlights",
   });
   const field = element("div", { className: "search-field" });
   const input = element("input", {
     attrs: {
       type: "search",
-      placeholder: "Find a quote, note, or page",
+      placeholder: "Search quotes, notes and pages",
       autocomplete: "off",
       maxlength: "160",
     },
@@ -50,7 +50,10 @@ export function makeSearch({
   });
   selectShown.hidden = !selection?.select;
   results.append(status, selectShown, list, more);
-  node.append(label, field, results);
+  // The field sits in the header; results replace the main view while active.
+  const box = element("div", { className: "search-box" });
+  box.append(label, field);
+  node.append(results);
 
   let timer;
   let version = 0;
@@ -201,6 +204,7 @@ export function makeSearch({
   more.addEventListener("click", () => void load());
   return {
     node,
+    field: box,
     active: () => !results.hidden,
     refresh() {
       if (input.value.trim()) schedule(true);

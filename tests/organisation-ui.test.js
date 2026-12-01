@@ -83,7 +83,7 @@ test("selected output rechecks edits and deletions and retains selection on clip
     input.checked = true;
     input.dispatchEvent(new w.Event("change"));
     [...reuse.node.querySelectorAll("button")]
-      .find((b) => b.textContent === "Preview selected highlights")
+      .find((b) => b.textContent === "Copy or export")
       .click();
     await settle();
     assert.equal(w.document.querySelector("img"), null);

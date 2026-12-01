@@ -76,7 +76,7 @@ function ensureToolbox() {
     toolbox = createSelectionToolbox({
       onSave: (color) => void save(color),
       onRemove: () => void editHighlights("delete"),
-      onOrganise: (id) => void organiseHighlight(id),
+      onNote: (id, note) => saveNote(id, note),
       onError: (error) => reportError(error),
       onRequestDismiss: () => dismissPalette(),
     });
@@ -148,25 +148,19 @@ function sendStatus(type) {
   }
 }
 
-async function organiseHighlight(id) {
-  if (!extensionActive || !isCurrentContext()) return;
-  try {
-    const row = annotations.find((a) => a.id === id);
-    if (!row || !engine.annotationRangeValid(row, engine.previewRoots()))
-      throw new Error("The passage changed. Select it again.");
-    const result = await browser.runtime.sendMessage({
-      type: "open-organiser",
-      conversation,
-      id,
-    });
-    if (!result?.ok)
-      throw new Error(
-        result?.error || "Could not open the organisation editor.",
-      );
-    dismissPalette();
-  } catch (error) {
-    reportError(error);
-  }
+// Saves a note typed in the toolbox, like a colour change: no new tab.
+async function saveNote(id, note) {
+  if (!extensionActive || !isCurrentContext())
+    throw new Error("The page changed. Select the passage again.");
+  const result = await browser.runtime.sendMessage({
+    type: "update",
+    conversation,
+    id,
+    note,
+  });
+  if (!result?.ok)
+    throw new Error(result?.error || "Could not save the note.");
+  await reload();
 }
 function selectedHighlights(range) {
   const previews = engine.previewRoots();
