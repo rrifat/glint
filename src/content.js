@@ -336,7 +336,7 @@ async function save(color = "yellow") {
     if (selected && selectedScope !== engine.scopeKey(info))
       throw new Error("The source document changed. Select the passage again.");
     const { root } = info;
-    const anchor = engine.captureAnchor(root, range, info.exclude);
+    const anchor = engine.captureAnchor(info.anchorRoot, range, info.exclude);
     if (!anchor.exact.trim()) throw new Error("Select readable page text.");
     const annotation = {
       id: crypto.randomUUID(),
@@ -348,6 +348,7 @@ async function save(color = "yellow") {
       anchor,
       context: captureContext({
         ...info,
+        root: info.anchorRoot,
         range,
         provider: adapter.name,
         questionRoot: adapter.contextQuestion(info.root),

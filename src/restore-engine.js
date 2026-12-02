@@ -18,6 +18,9 @@ import {
   textColor,
 } from "./colors.js";
 
+const DIALOGS =
+  'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]';
+
 export function createRestoreEngine(state, environment = {}) {
   const doc = environment.document ?? document;
   const css = environment.CSS ?? globalThis.CSS;
@@ -49,6 +52,35 @@ export function createRestoreEngine(state, environment = {}) {
       return false;
     }
   }
+  // Side chats and document panels often open in a dialog that shows a copy of
+  // text that is also in the page behind it. Page-wide records are matched in
+  // each open dialog first, then in the rest of the page, so the copy being
+  // read is drawn instead of both copies cancelling out as ambiguous.
+  function openDialogs() {
+    const view = doc.defaultView;
+    return [...doc.querySelectorAll(DIALOGS)].filter((el) => {
+      if (el.parentElement?.closest(DIALOGS)) return false;
+      if (el.closest('[aria-hidden="true"], [hidden], [inert]')) return false;
+      if (el.tagName === "DIALOG" && !el.open) return false;
+      const style = view?.getComputedStyle(el);
+      return (
+        style?.display !== "none" &&
+        style?.visibility !== "hidden" &&
+        !!el.textContent.trim()
+      );
+    });
+  }
+  function pageRegions(dialogs = openDialogs()) {
+    const preview = state.adapter.previewSelector;
+    if (!dialogs.length) return [{ root: doc.body, exclude: preview }];
+    return [
+      ...dialogs.map((root) => ({ root, exclude: preview })),
+      {
+        root: doc.body,
+        exclude: [preview, DIALOGS].filter(Boolean).join(", "),
+      },
+    ];
+  }
   function previewRoots() {
     return state.adapter.previewSelector
       ? [...doc.querySelectorAll(state.adapter.previewSelector)]
@@ -60,7 +92,7 @@ export function createRestoreEngine(state, environment = {}) {
     if (root) {
       if (!source || !root.contains(range.endContainer))
         throw new Error("Select a passage within one supported file preview.");
-      return { root, source, scope: "document", exclude: "" };
+      return { root, anchorRoot: root, source, scope: "document", exclude: "" };
     }
     if (
       (previews || previewRoots()).some((panel) => range.intersectsNode(panel))
@@ -70,8 +102,22 @@ export function createRestoreEngine(state, environment = {}) {
       );
     let message = state.adapter.root(range.startContainer);
     if (!message.contains(range.endContainer)) message = doc.body;
+    // A page-wide selection is anchored within its region: inside one open
+    // dialog, or in the page outside every open dialog.
+    let anchorRoot = message,
+      exclude = state.adapter.previewSelector;
+    if (message === doc.body) {
+      const dialogs = openDialogs();
+      const inside = dialogs.find(
+        (d) => d.contains(range.startContainer) && d.contains(range.endContainer),
+      );
+      if (inside) anchorRoot = inside;
+      else if (dialogs.length && !dialogs.some((d) => range.intersectsNode(d)))
+        exclude = pageRegions(dialogs).at(-1).exclude;
+    }
     return {
       root: message,
+      anchorRoot,
       scope:
         message === doc.body
           ? state.adapter.name === "chatgpt" &&
@@ -79,7 +125,7 @@ export function createRestoreEngine(state, environment = {}) {
             ? "conversation"
             : "page"
           : "message",
-      exclude: state.adapter.previewSelector,
+      exclude,
     };
   }
   function scopeKey(info) {
@@ -171,35 +217,53 @@ export function createRestoreEngine(state, environment = {}) {
     // URL may stay the same while its content changes (single-page apps,
     // embedded search results). Never restore at the best remaining
     // occurrence: see pageMatch. One temporary index serves the whole batch.
-    let pageIndex = null;
-    for (const a of candidates) {
-      if (a.recovery || a.scope === "document" || legacySource(a)) continue;
-      if (a.scope !== "message" && root !== doc.body) continue;
-      // A highlight still drawn on the same unchanged text needs no search.
-      if (validRange(state.ranges.get(a.id), a.anchor.exact)) continue;
-      let range;
-      if (a.scope === "message")
-        range = resolveAnchor(root, a.anchor, state.adapter.previewSelector);
-      else {
-        pageIndex ??= textIndex(root, state.adapter.previewSelector);
-        const heading = a.context?.heading;
+    let regions = null;
+    const indexes = new Map();
+    const pageRange = (a, onlyDialogs) => {
+      regions ??= root === doc.body ? pageRegions() : [];
+      const heading = a.context?.heading;
+      for (const region of onlyDialogs ? regions.slice(0, -1) : regions) {
+        if (!indexes.has(region))
+          indexes.set(region, textIndex(region.root, region.exclude));
+        const index = indexes.get(region);
         const match = pageMatch(
-          pageIndex.text,
+          index.text,
           a.anchor,
           (start, end) =>
             !!heading &&
             pageHeading(
-              root,
-              rangeFromMatch(root, pageIndex, { start, end }),
-              state.adapter.previewSelector,
+              region.root,
+              rangeFromMatch(region.root, index, { start, end }),
+              region.exclude,
             ) === heading,
         );
-        range = rangeFromMatch(
-          root,
-          pageIndex,
-          match.status === "matched" ? match : null,
-        );
+        if (match.status === "matched")
+          return rangeFromMatch(region.root, index, match);
       }
+      return null;
+    };
+    for (const a of candidates) {
+      if (a.recovery || a.scope === "document" || legacySource(a)) continue;
+      if (a.scope !== "message" && root !== doc.body) continue;
+      const drawn = state.ranges.get(a.id);
+      // A highlight still drawn on the same unchanged text needs no search,
+      // unless a dialog now shows the same passage: then it moves there.
+      if (validRange(drawn, a.anchor.exact)) {
+        if (a.scope === "message") continue;
+        regions ??= pageRegions();
+        if (
+          regions.length === 1 ||
+          regions.slice(0, -1).some((r) => r.root.contains(drawn.startContainer))
+        )
+          continue;
+        const moved = pageRange(a, true);
+        if (moved) state.ranges.set(a.id, moved);
+        continue;
+      }
+      const range =
+        a.scope === "message"
+          ? resolveAnchor(root, a.anchor, state.adapter.previewSelector)
+          : pageRange(a, false);
       if (range) state.ranges.set(a.id, range);
       else if (
         state.ranges.get(a.id)?.startContainer &&
@@ -239,16 +303,27 @@ export function createRestoreEngine(state, environment = {}) {
     // One temporary page index for all missing/anonymous message identities.
     // Recompute even valid fallback ranges: newly loaded duplicates can invalidate
     // uniqueness. Never rewrite stored IDs, anchors or offsets from this result.
-    const index = textIndex(doc.body, state.adapter.previewSelector);
+    // Open dialogs come first, then the page outside them (see openDialogs).
+    const regions = pageRegions().map((region) => ({
+      ...region,
+      index: textIndex(region.root, region.exclude),
+    }));
     for (const row of rows) {
       state.fallbackIds.add(row.id);
-      const match = contextMatch(index.text, row.anchor);
-      state.fallbackStatuses.set(row.id, match.status);
-      const range = rangeFromMatch(
-        doc.body,
-        index,
-        match.status === "matched" ? match : null,
-      );
+      let range = null,
+        status = "missing";
+      for (const region of regions) {
+        const match = contextMatch(region.index.text, row.anchor);
+        if (match.status === "matched") {
+          range = rangeFromMatch(region.root, region.index, match);
+          status = "matched";
+          break;
+        }
+        // Report the most informative failure (ambiguous over missing).
+        if (status === "missing" || match.status === "ambiguous")
+          status = match.status;
+      }
+      state.fallbackStatuses.set(row.id, status);
       if (range) state.ranges.set(row.id, range);
       else state.ranges.delete(row.id);
     }

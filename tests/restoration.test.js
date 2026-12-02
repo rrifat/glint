@@ -619,3 +619,78 @@ test("a note is written and saved inside the toolbox, without opening a tab", as
     f.close();
   }
 });
+
+// Claude's side chat opens in a dialog that repeats a message from the
+// conversation behind it, so the passage is on the page twice with the same
+// surrounding words. The copy in the open dialog is drawn; the conversation's
+// copy takes over when the dialog closes.
+test("a passage repeated in an open side-chat dialog is drawn where it is read", async () => {
+  const message = (tag) =>
+    `<${tag}><p>Opening words of the reply.</p><p>The authority must approve every pre-registration request.</p><p>Closing words of the reply.</p></${tag}>`;
+  const f = await fixture(
+    `<main aria-hidden="true">${message('div class="font-claude-response"')}</main>` +
+      `<div role="dialog" id="side">${message('div data-testid="assistant-message" id="row-1"')}</div>`,
+    "https://claude.ai/chat/side-chat",
+  );
+  try {
+    const doc = f.w.document;
+    const quote = "must approve every pre-registration";
+    const inDialog = () => doc.querySelector("#side p:nth-child(2)");
+    const inMain = () => doc.querySelector("main p:nth-child(2)");
+    f.select(inDialog().firstChild.parentElement, quote);
+    f.ui.querySelector('[data-color="yellow"]').click();
+    await f.settle();
+    assert.equal(f.rows.length, 1);
+    assert.equal(f.rows[0].scope, "page");
+    assert.equal(f.rows[0].messageId, null);
+    assert.equal(f.painted().length, 1);
+    assert.equal(f.painted()[0].startContainer.parentElement, inDialog());
+    // Closing the side chat: the conversation's copy is drawn.
+    const dialog = doc.getElementById("side");
+    dialog.remove();
+    doc.querySelector("main").removeAttribute("aria-hidden");
+    await f.settle(250);
+    assert.equal(f.painted().length, 1);
+    assert.equal(f.painted()[0].startContainer.parentElement, inMain());
+    // Opening it again moves the highlight to the copy being read.
+    doc.querySelector("main").setAttribute("aria-hidden", "true");
+    doc.body.append(dialog);
+    await f.settle(250);
+    assert.equal(f.painted().length, 1);
+    assert.equal(f.painted()[0].startContainer.parentElement, inDialog());
+    // A highlight made in the conversation follows the same rule.
+    dialog.remove();
+    doc.querySelector("main").removeAttribute("aria-hidden");
+    await f.settle(250);
+    f.select(doc.querySelector("main p:first-child"), "Opening words");
+    f.ui.querySelector('[data-color="blue"]').click();
+    await f.settle();
+    assert.equal(f.rows[1].scope, "message");
+    assert.equal(f.painted("blue")[0].startContainer.parentElement.closest("main") !== null, true);
+    doc.body.append(dialog);
+    await f.settle(250);
+    assert.equal(f.painted("blue").length, 1);
+    assert.equal(f.painted("blue")[0].startContainer.parentElement.closest("#side"), dialog);
+    // Saved anchors are never rewritten by any of this.
+    assert.equal(f.rows[0].anchor.exact, quote);
+  } finally {
+    f.close();
+  }
+});
+
+test("without an open dialog, identical passages stay ambiguous", async () => {
+  // Over 64 characters on each side, so the saved context matches both copies.
+  const lead = "These identical lead-in words are long enough to fill all the saved context. ";
+  const tail = " These identical trailing words are long enough to fill all the saved context.";
+  const block = `<p>${lead}Repeated passage text.${tail}</p>`;
+  const f = await fixture(`<section>${block}</section><section>${block}</section>`, "https://example.com/twins");
+  try {
+    f.select(f.w.document.querySelector("section p"), "Repeated passage text");
+    f.ui.querySelector('[data-color="yellow"]').click();
+    await f.settle();
+    assert.equal(f.rows.length, 1);
+    assert.equal(f.painted().length, 0);
+  } finally {
+    f.close();
+  }
+});

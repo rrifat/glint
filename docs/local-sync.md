@@ -1,12 +1,12 @@
 # Glint local sync on macOS
 
-Glint 0.7.0 shares highlights, notes, colours, colour names and deletions between supported browsers in the same macOS user account. **Glint for Mac** sets up browser connections without Terminal commands or pasted extension IDs. Apple Notes text export and Markdown/JSON transfer remain available. No cloud service, network listener, login item or continuously running helper is installed.
+Glint 0.7.1 shares highlights, notes, colours, colour names and deletions between supported browsers in the same macOS user account. **Glint for Mac** sets up browser connections without Terminal commands or pasted extension IDs. Apple Notes text export and Markdown/JSON transfer remain available. No cloud service, network listener, login item or continuously running helper is installed.
 
 ## Set up
 
 1. Export a Glint JSON backup from each browser before the first merge. Keep both backups until you have reviewed any preserved conflicting versions.
 2. Install or update the Glint extension in each browser. Preserve the existing extension and its data when updating a preview; reload existing web pages afterward.
-3. Download `glint-0.7.0-macos-universal-preview.zip`, extract it, move **Glint for Mac.app** to Applications, and open it. This preview has not been notarized and is not ready for unrestricted public distribution. It includes both Apple Silicon and Intel binaries; no Node.js, Python or Xcode is needed on the user's Mac.
+3. Download `glint-0.7.1-macos-universal-preview.zip`, extract it, move **Glint for Mac.app** to Applications, and open it. This preview has not been notarized and is not ready for unrestricted public distribution. It includes both Apple Silicon and Intel binaries; no Node.js, Python or Xcode is needed on the user's Mac.
 4. Click **Set up browsers**. Setup installs the helper and registers all configured standard browser locations, including browsers installed later. It preserves the existing shared database and its configuration.
 5. In each browser choose **Glint → Sync on this Mac → Connect this browser**. Firefox/Zen asks for native messaging access at this step; Chromium browsers grant it when Glint is installed or updated. Connection is explicit; setup does not connect browser profiles or merge their data on its own.
 6. Keep the sync page visible until **Shared successfully** appears. It automatically continues the first merge across bounded exchanges. Closing or hiding it stops that continuation; subsequent browser activity or **Sync now** resumes saved work. Review **Preserved conflicting versions** before deleting your backups.
