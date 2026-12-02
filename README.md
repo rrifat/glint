@@ -101,7 +101,7 @@ After updating the extension, run `npm run build`, reload the extension in `abou
 
 On macOS, `npm test` first builds the Swift helper using Command Line Tools. Run `npm test` for anchor, editing, colour, storage migration and sidebar tests and `npm run check` for JavaScript syntax checks. Rebuild and reload the temporary extension after changes. Temporary add-ons must be loaded again after restarting Firefox; use a signed package for permanent installation.
 
-Version 0.6.0 preview packages are `glint-0.6.0-firefox.xpi` (unsigned), `glint-0.6.0-chromium.zip` (extract before loading unpacked), and `glint-0.6.0-macos-universal-preview.zip` (Glint for Mac, not notarized). Update the existing extension in every connected browser and run the new Mac app’s setup before sharing file-bound highlights. Do not uninstall extensions or clear browser data. Older helpers cannot sync the new source scopes; pending work remains local with an update instruction. No upload or signing has been performed.
+Version 0.7.0 preview packages are `glint-0.7.0-firefox.xpi` (unsigned), `glint-0.7.0-chromium.zip` (extract before loading unpacked), and `glint-0.7.0-macos-universal-preview.zip` (Glint for Mac, not notarized). Update the existing extension in every connected browser (in Chromium browsers, press **Reload** on Glint's extensions page after replacing the files) and run the new Mac app's setup. Do not uninstall extensions or clear browser data. See the [0.7.0 release notes](docs/release-notes-0.7.0.md). No upload or signing has been performed.
 
 Glint was previously named Persistent Highlighter. Its Firefox extension ID and storage format remain unchanged so the rename preserves existing highlights when updating the same installation.
 
@@ -123,7 +123,7 @@ This works on regular supported HTTP(S) pages, including unlisted providers and 
 
 Copies are independently editable and removable using the ordinary highlight controls. Repeating a link skips copies already linked from that source conversation/highlight ID and keeps local edits; deleting a copy and explicitly linking again recreates it. This is a snapshot of the selected records, not a permanent URL alias or synchronization rule, so new source highlights require another link. No external requests or provider APIs are used for recovery.
 
-JSON backups with recovered highlights use format version 2 unless a source-bound record requires version 3. Glint 0.6.0 accepts versions 1, 2 and 3. Plain page/message backups without recovery remain version 1. Recovery explicitly copies into the destination page or conversation; it does not carry the old document identity into another source. On ChatGPT, file previews are excluded from this page-recovery workflow; use source linking for older highlights in the same conversation.
+JSON backups with recovered highlights use format version 2 unless a source-bound record requires version 3. Glint 0.7.0 accepts versions 1 to 6. Plain page/message backups without recovery remain version 1. Recovery explicitly copies into the destination page or conversation; it does not carry the old document identity into another source. On ChatGPT, file previews are excluded from this page-recovery workflow; use source linking for older highlights in the same conversation.
 
 Annotations contain exact text, surrounding context, text offsets, conversation URL, provider, message identity when exposed, colour, and note. Storage is partitioned by conversation; writes are serialized in the background. A per-message index limits restoration work for inserted provider messages. Text-node ranges are rendered through CSS Custom Highlights; application text is never wrapped or rewritten. A MutationObserver restores after message replacement, and history navigation triggers a conversation reload.
 
@@ -161,6 +161,10 @@ Verified on macOS 14.8.9 with Helium 0.16.6.1 / Chromium 152.0.7977.82: installe
 Only top-level HTTP(S) documents are supported. Browser-protected pages, form controls, editable areas, shadow DOM and iframe text are excluded. The extension requests access to web pages to restore highlights automatically, and tabs access to follow the active conversation. No analytics or remote services are included. Optional local synchronization requires the separately installed helper and explicit connection in each browser.
 
 Sidebar and palette layouts were checked using sample data in headless Zen 1.22b on macOS 14.8.9. Automated DOM tests do not verify the installed extension, native colour-picker interaction, current signed-in provider pages, or RAM use; those live checks remain outstanding.
+
+### 0.7.0 verification
+
+On macOS 14.8.9 (Apple Silicon), 2026-12-02: all 139 automated tests, syntax and diff checks passed. Installed-extension smoke tests passed in Helium / Chromium 158 (`--editor`) and Zen 1.24.3b (`--editor`, with `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1`), as did the Zen/Helium native sync smoke. In disposable Helium profiles, upgrades from 0.6.0 and from the last Topics/Review build kept every stored highlight, collection and membership byte-for-byte, drew all highlights, listed them in Library, and accepted new note edits and colour names. A 1,000-highlight, 200-page library opened Library in about 65 ms (first, while building its index) and 10–30 ms afterwards, and searched everything in about 260 ms. A keyboard-only sidebar pass reached every control with a visible focus ring. Screen-reader, touch, signed-in Claude/Gemini/DeepSeek and Intel checks were not performed.
 
 ### 0.6.0 verification
 

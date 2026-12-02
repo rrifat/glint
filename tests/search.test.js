@@ -78,6 +78,20 @@ test("search scans saved conversations on demand and pages results without retai
   const close = await searchHighlights(summaries, readRows, "totl smu");
   assert.equal(close.results[0].id, "31");
   assert.equal(close.results[0].closeMatch, true);
+  // Numbers never count as close spellings of other numbers.
+  data[second][0].anchor.exact = "Revenue grew in 2024 and in section 51.";
+  assert.equal(
+    (await searchHighlights(summaries, readRows, "revenue 2023")).results.length,
+    0,
+  );
+  assert.equal(
+    (await searchHighlights(summaries, readRows, "section 501")).results.length,
+    0,
+  );
+  assert.equal(
+    (await searchHighlights(summaries, readRows, "revenu 2024")).results[0].id,
+    "31",
+  );
   assert.equal(
     (await searchHighlights(summaries, readRows, "unrelated phrase")).results
       .length,

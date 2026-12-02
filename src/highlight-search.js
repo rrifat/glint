@@ -75,8 +75,10 @@ function matchScore(fields, query, terms) {
   if (
     terms.every((term) => {
       if (text.includes(term)) return true;
-      const limit =
-        term.length >= 8
+      // Numbers are matched exactly: "2023" is not a misspelling of "2024".
+      const limit = /\d/.test(term)
+        ? 0
+        : term.length >= 8
           ? 2
           : term.length >= 4 || (terms.length > 1 && term.length >= 3)
             ? 1
