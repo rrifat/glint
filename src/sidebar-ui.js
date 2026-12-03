@@ -50,6 +50,8 @@ if (typeof document !== "undefined") {
 }
 const dots =
   '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3" cy="8" r="1.4"/><circle cx="8" cy="8" r="1.4"/><circle cx="13" cy="8" r="1.4"/></svg>';
+const copyIcon =
+  '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6"/><path d="M10.5 3.6V3.5a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 3.5V9A1.5 1.5 0 0 0 4 10.5h.1"/></svg>';
 export function makeMenu(label, items) {
   const root = element("div", { className: "menu-anchor" });
   const button = element("button", {
@@ -567,8 +569,31 @@ export function makeCard(
       selectItem.textContent = event.target.checked ? "Deselect" : "Select";
     });
   const colourName = element("p", { className: "card-colour-name" });
+  // One click copies the saved passage exactly, with nothing added.
+  const copied = element("span", {
+    className: "card-copied",
+    attrs: { role: "status" },
+  });
+  const copy = element("button", {
+    className: "card-copy",
+    attrs: { type: "button", "aria-label": "Copy text", title: "Copy text" },
+  });
+  copy.innerHTML = copyIcon;
+  let copiedTimer;
+  copy.addEventListener("click", async () => {
+    clearTimeout(copiedTimer);
+    try {
+      await navigator.clipboard.writeText(annotation.anchor.exact);
+      copied.textContent = "Copied";
+    } catch (error) {
+      copied.textContent = "Could not copy";
+    }
+    copiedTimer = setTimeout(() => (copied.textContent = ""), 2000);
+  });
+  const actions = element("div", { className: "card-actions" });
+  actions.append(copied, copy, menu.node);
   const top = element("div", { className: "card-top" });
-  top.append(colourName, menu.node);
+  top.append(colourName, actions);
   const origin = element("span", { className: "card-source" });
   const foot = element("div", { className: "card-foot" });
   if (check) foot.append(check);
