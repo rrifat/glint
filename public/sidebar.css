@@ -1793,14 +1793,24 @@ body.popup[data-view="library"] #app .view-navigation {
     background: var(--accent);
     border: 1px solid rgba(0, 0, 0, 0.18);
 }
-#app .group-quote {
-    margin: 0 0 6px;
-    padding: 10px 12px;
-    border-radius: 12px;
-    border: 1px solid var(--g-line);
+/* The group heading already names the colour, so the card's copy and menu
+   buttons sit in its corner instead of taking a row of their own. */
+#app .colour-group .card-colour-name {
+    display: none;
+}
+#app .colour-group .card-top {
+    position: absolute;
+    top: 10px;
+    right: 8px;
+    margin: 0;
+}
+#app .colour-group .highlight-card .quote {
+    padding-right: 60px;
+}
+#app .colour-group .card-copied:not(:empty) {
+    padding: 2px 6px;
+    border-radius: 6px;
     background: var(--g-surface);
-    font-size: 14px;
-    line-height: 1.5;
 }
 #app .popup-footer {
     position: sticky;

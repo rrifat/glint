@@ -7,7 +7,13 @@ import {
   highlightsChanged,
   LIBRARY_KEY,
 } from "./storage.js";
-import { element, website, makeList, makeMenu } from "./sidebar-ui.js";
+import {
+  element,
+  website,
+  makeList,
+  makeMenu,
+  reconcile,
+} from "./sidebar-ui.js";
 import { browser } from "./browser.js";
 import { makeRecovery } from "./recovery-ui.js";
 import { makeSearch } from "./sidebar-search.js";
@@ -315,6 +321,9 @@ function showError(error) {
   notice.textContent = error.message || String(error);
   notice.hidden = false;
 }
+// One full card list per colour, kept across refreshes so open editors and
+// note drafts survive, as in the sidebar.
+const groupLists = new Map();
 function renderGroups(rows) {
   const byColour = new Map();
   for (const row of rows) {
@@ -322,34 +331,32 @@ function renderGroups(rows) {
     if (!byColour.has(colour)) byColour.set(colour, []);
     byColour.get(colour).push(row);
   }
-  groups.replaceChildren(
-    ...[...byColour]
+  for (const [colour, group] of groupLists)
+    if (!byColour.has(colour)) {
+      group.list.dispose();
+      groupLists.delete(colour);
+    }
+  reconcile(
+    groups,
+    [...byColour]
       .sort(([, a], [, b]) => b.length - a.length)
       .map(([colour, items]) => {
-        const section = element("section", { className: "colour-group" });
-        section.style.setProperty("--accent", colour);
-        const heading = element("h3", { className: "colour-group-name" });
-        heading.append(
-          element("span", { text: colourTitle(colour, colourFilter.labels()) }),
-          element("span", { className: "chip-count", text: String(items.length) }),
-        );
-        section.append(
-          heading,
-          ...items
-            .sort((a, b) => b.createdAt - a.createdAt)
-            .map((row) => {
-              const item = element("button", {
-                className: "quote group-quote",
-                attrs: { type: "button", title: "Go to passage" },
-                on: { click: () => void jump(row) },
-              });
-              item.append(
-                element("span", { className: "quote-mark", text: row.anchor.exact }),
-              );
-              return item;
-            }),
-        );
-        return section;
+        if (!groupLists.has(colour)) {
+          const section = element("section", { className: "colour-group" });
+          section.style.setProperty("--accent", colour);
+          const name = element("span");
+          const count = element("span", { className: "chip-count" });
+          const heading = element("h3", { className: "colour-group-name" });
+          heading.append(name, count);
+          const list = makeList({ ...handlers, current: true });
+          section.append(heading, list.node);
+          groupLists.set(colour, { section, name, count, list });
+        }
+        const group = groupLists.get(colour);
+        group.name.textContent = colourTitle(colour, colourFilter.labels());
+        group.count.textContent = String(items.length);
+        group.list.update(items);
+        return group.section;
       }),
   );
 }
@@ -414,16 +421,15 @@ async function refresh() {
     currentCount.textContent = `${rows.length} ${rows.length === 1 ? "highlight" : "highlights"}`;
     pageButton.textContent = rows.length ? `This page · ${rows.length}` : "This page";
     empty.hidden = rows.length > 0;
-    if (isPopup) renderGroups(rows);
-    else currentList.update(
-      rows.map((row) => ({
-        ...row,
-        sourceStatus: context?.sourceStatuses?.[row.id],
-        ...(row.recovery
-          ? { recoveryStatus: context?.recoveryStatuses?.[row.id] || "missing" }
-          : {}),
-      })),
-    );
+    const shown = rows.map((row) => ({
+      ...row,
+      sourceStatus: context?.sourceStatuses?.[row.id],
+      ...(row.recovery
+        ? { recoveryStatus: context?.recoveryStatuses?.[row.id] || "missing" }
+        : {}),
+    }));
+    if (isPopup) renderGroups(shown);
+    else currentList.update(shown);
     if (!context) {
       empty.textContent =
         "Highlights are unavailable on this page. Open a regular website to get started.";
