@@ -16,7 +16,7 @@ function harness(options = {}) {
   w.Element.prototype.attachShadow = function (opts) {
     return (ui = attach.call(this, opts));
   };
-  const calls = { save: [], remove: [], note: [], error: [] };
+  const calls = { save: [], remove: [], note: [], error: [], copy: [] };
   let colors = options.colors ?? [];
   let pins = options.pins ?? null;
   let labels = options.labels ?? {};
@@ -45,6 +45,10 @@ function harness(options = {}) {
       labels = { ...labels, [color]: label.trim() };
       if (!labels[color]) delete labels[color];
       return { ...labels };
+    },
+    copyText: async (text) => {
+      if (options.failCopy) throw new Error("clipboard blocked");
+      calls.copy.push(text);
     },
     document: w.document,
     window: w,
@@ -493,5 +497,50 @@ test("a failed note save keeps the note box open with the text", async () => {
     assert.equal(panel.hidden, true);
   } finally {
     h.close();
+  }
+});
+
+test("Copy sits between Note and Remove and copies one saved passage exactly", async () => {
+  const h = harness();
+  const fail = harness({ failCopy: true });
+  try {
+    const exact = "First line\n  second <b>line</b>";
+    h.toolbox.show({ rect: { left: 10, bottom: 30 } });
+    assert.equal(h.ui.querySelector(".copy-button").hidden, true, "not for a new selection");
+    h.toolbox.show({
+      rect: { left: 10, bottom: 30 },
+      editing: [{ id: "a", color: "yellow", note: "mine", anchor: { exact } }],
+    });
+    const order = [...h.ui.querySelectorAll(".toolbar > button")]
+      .filter((b) => !b.hidden)
+      .map((b) => b.className);
+    assert.deepEqual(order.slice(-3), ["note-button", "copy-button", "remove"]);
+    const copy = h.ui.querySelector(".copy-button");
+    assert.equal(copy.getAttribute("aria-label"), "Copy text");
+    copy.click();
+    await settle();
+    assert.deepEqual(h.calls.copy, [exact]);
+    assert.equal(h.ui.querySelector(".status").textContent, "Copied");
+    assert.equal(h.toolbox.isVisible(), true, "toolbox stays open");
+
+    h.toolbox.show({
+      rect: { left: 10, bottom: 30 },
+      editing: [
+        { id: "a", color: "yellow", anchor: { exact: "One" } },
+        { id: "b", color: "blue", anchor: { exact: "Two" } },
+      ],
+    });
+    assert.equal(copy.hidden, true, "overlapping highlights: choose one first");
+
+    fail.toolbox.show({
+      rect: { left: 10, bottom: 30 },
+      editing: [{ id: "a", color: "yellow", anchor: { exact } }],
+    });
+    fail.ui.querySelector(".copy-button").click();
+    await settle();
+    assert.equal(fail.ui.querySelector(".status").textContent, "Could not copy");
+  } finally {
+    h.close();
+    fail.close();
   }
 });

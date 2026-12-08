@@ -5,7 +5,18 @@ import { adapterFor } from "./adapters.js";
 import { browser, onMessage } from "./browser.js";
 import { createRestoreEngine } from "./restore-engine.js";
 import { createSelectionToolbox } from "./selection-toolbox.js";
-const recoveryDocument = crypto.randomUUID();
+function newId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  // randomUUID requires a secure context, but getRandomValues also works on HTTP.
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16),
+    hex.slice(16, 20), hex.slice(20)].join("-");
+}
+
+const recoveryDocument = newId();
 const recoveryStatuses = new Map();
 import { keyFor, loadConversation, highlightsChanged } from "./storage.js";
 import {
@@ -339,7 +350,7 @@ async function save(color = "yellow") {
     const anchor = engine.captureAnchor(info.anchorRoot, range, info.exclude);
     if (!anchor.exact.trim()) throw new Error("Select readable page text.");
     const annotation = {
-      id: crypto.randomUUID(),
+      id: newId(),
       conversation,
       provider: adapter.name,
       messageId: adapter.messageId(root),

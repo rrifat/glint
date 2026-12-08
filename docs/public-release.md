@@ -1,6 +1,6 @@
-# Preparing Glint 0.7.3 for public distribution
+# Preparing Glint 0.7.4 for public distribution
 
-The 0.7.3 source includes a Mac setup app, standard browser registrations, actionable connection errors and automatic continuation of pending merges while the sync page is visible. The current artifacts are previews. They are not a signed/notarized public release and have not been uploaded to an extension store.
+The 0.7.4 source includes a Mac setup app, standard browser registrations, actionable connection errors and automatic continuation of pending merges while the sync page is visible. The current artifacts are previews. They are not a signed/notarized public release and have not been uploaded to an extension store.
 
 ## Store identities and download destination
 
@@ -31,7 +31,7 @@ node scripts/build-native.js --public --universal
 node scripts/package-native.js --public
 ```
 
-The native build targets macOS 11+ and creates arm64 and x86_64 executables. Packaging checks both architectures, signs the helper and app with hardened runtime and secure timestamps, submits the app to Apple's notary service, staples the ticket, and verifies it using `stapler` and Gatekeeper. Failure prevents the final public archive from being written. The final public filename is `glint-0.7.3-macos-universal.zip`; unsigned preview packaging uses `-preview.zip`.
+The native build targets macOS 11+ and creates arm64 and x86_64 executables. Packaging checks both architectures, signs the helper and app with hardened runtime and secure timestamps, submits the app to Apple's notary service, staples the ticket, and verifies it using `stapler` and Gatekeeper. Failure prevents the final public archive from being written. The final public filename is `glint-0.7.4-macos-universal.zip`; unsigned preview packaging uses `-preview.zip`.
 
 These commands do not publish a release, upload extensions to their stores or sign the Firefox XPI. Apple notarization uploads the Mac app to Apple when explicitly run with the configured signing environment. Validate the hosted download before publishing the extension that links to it.
 

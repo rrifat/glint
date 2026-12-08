@@ -50,7 +50,7 @@ button,input{font:inherit;box-sizing:border-box}button{cursor:pointer}button:foc
 .organise-saved{border-top:1px solid var(--line);margin-top:12px;padding-top:10px;display:flex;gap:6px;flex-wrap:wrap}.organise-saved button,.organise-saved select{background:var(--raised);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:6px}.organise-saved select{max-width:100%}
 .name-tip{position:fixed;z-index:2147483647;transform:translate(-50%,-100%);padding:4px 9px;border-radius:7px;background:#171a20;color:#fff;font:600 12px/1.4 system-ui;white-space:nowrap;pointer-events:none;box-shadow:0 4px 12px #0d152340}
 .current-colour{display:inline-flex;align-items:center;gap:7px;flex:none;height:30px;padding:0 11px 0 6px;border-radius:15px;background:var(--raised);color:var(--ink);font-size:12px;font-weight:600;max-width:140px}.current-colour span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.current-dot{flex:none;width:18px;height:18px;border-radius:50%;border:1px solid #0005;background:var(--swatch)}
-.note-button{display:grid;place-items:center;flex:none;width:32px;height:32px;padding:0;border:0;border-radius:7px;background:transparent;color:var(--muted)}.note-button:hover{background:var(--raised);color:var(--ink)}.note-button svg{width:16px;height:16px;pointer-events:none}
+.note-button,.copy-button{display:grid;place-items:center;flex:none;width:32px;height:32px;padding:0;border:0;border-radius:7px;background:transparent;color:var(--muted)}.note-button:hover,.copy-button:hover{background:var(--raised);color:var(--ink)}.note-button svg,.copy-button svg{width:16px;height:16px;pointer-events:none}
 .note-panel{display:flex;flex-direction:column;gap:8px;min-width:260px;max-width:calc(100vw - 32px);box-sizing:border-box;border-top:1px solid var(--line);padding:10px 12px 12px}
 .note-field{width:100%;min-height:68px;box-sizing:border-box;resize:vertical;padding:8px 9px;border:1px solid var(--line);border-radius:8px;background:var(--raised);color:var(--ink);font:13px/1.45 system-ui}.note-field:focus-visible{outline:none;border-color:var(--focus)}
 .note-actions{display:flex;justify-content:flex-end;gap:6px}.note-actions button{height:30px;padding:0 12px;border-radius:7px;font-size:12px;font-weight:600}.note-cancel{border:1px solid var(--line);background:transparent;color:var(--ink)}.note-save{border:0;background:var(--focus);color:#182538}.note-save:hover{background:#c6dbff}
@@ -72,6 +72,25 @@ const PLUS_ICON =
 const LEAD_COLOR = "yellow";
 const FALLBACK_COLORS = ["blue", "green", "pink"];
 
+// Pages without a secure context have no clipboard API; a copy command from
+// the click still works there.
+async function writeClipboard(text, doc) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return;
+  } catch (error) {
+    const area = doc.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+    doc.body.append(area);
+    area.select();
+    const copied = doc.execCommand?.("copy");
+    area.remove();
+    if (!copied) throw error;
+  }
+}
+
 export function createSelectionToolbox({
   onSave,
   onRemove,
@@ -85,6 +104,7 @@ export function createSelectionToolbox({
   savePins = savePinnedColors,
   loadLabels = loadColourLabels,
   saveLabel = saveColourLabel,
+  copyText = writeClipboard,
   document: doc = document,
   window: win = window,
 } = {}) {
@@ -588,7 +608,27 @@ export function createSelectionToolbox({
     if (!notePanel.hidden) closeNote();
     else if (currentEditing.length === 1) openNote(currentEditing[0].id);
   });
-  shadow.querySelector(".toolbar").append(noteButton, removeButton);
+  // Copies the saved passage exactly, as the panel's card copy button does.
+  const copyButton = doc.createElement("button");
+  copyButton.type = "button";
+  copyButton.className = "copy-button";
+  copyButton.innerHTML =
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6"/><path d="M10.5 3.6V3.5a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 3.5V9A1.5 1.5 0 0 0 4 10.5h.1"/></svg>';
+  copyButton.title = "Copy text";
+  copyButton.setAttribute("aria-label", "Copy text");
+  copyButton.hidden = true;
+  copyButton.addEventListener("mousedown", (event) => event.preventDefault());
+  copyButton.addEventListener("click", async () => {
+    const text = currentEditing.length === 1 && currentEditing[0].anchor?.exact;
+    if (!text) return;
+    try {
+      await copyText(text, doc);
+      notify("Copied");
+    } catch {
+      notify("Could not copy");
+    }
+  });
+  shadow.querySelector(".toolbar").append(noteButton, copyButton, removeButton);
 
   // A short note box inside the toolbox, saved without leaving the page.
   const notePanel = shadow.querySelector(".note-panel");
@@ -681,6 +721,7 @@ export function createSelectionToolbox({
     currentEditing = editing;
     organiseGroup.hidden = currentEditing.length < 2;
     noteButton.hidden = currentEditing.length !== 1;
+    copyButton.hidden = currentEditing.length !== 1;
     notePanel.hidden = true;
     noteTarget = null;
     labelNoteButton();
