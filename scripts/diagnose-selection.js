@@ -59,6 +59,32 @@
       region: chain(el).slice(-6),
     });
   }
+  // What Glint itself sees on ChatGPT: the attributes it reads for message
+  // identity, and whether the selection sits in an area it treats as a preview.
+  const chatgptRoot = nearest(range.startContainer, messageSelectors.chatgpt);
+  const idAttrs = ["data-message-id", "data-chatgpt-selection-message-id", "data-chatgpt-search-message-ids"];
+  const glint = {
+    rootIdAttributes: chatgptRoot ? Object.fromEntries(idAttrs.filter((a) => chatgptRoot.hasAttribute(a)).map((a) => {
+      const value = chatgptRoot.getAttribute(a) || "";
+      const sameElsewhere = value
+        ? [...document.querySelectorAll(`[${a}]`)].filter((el) => el !== chatgptRoot && el.getAttribute(a) === value).length
+        : 0;
+      return [a, { ids: value.split(/\s+/).filter(Boolean).length, sameValueOnOtherElements: sameElsewhere }];
+    })) : null,
+    rootContainsOtherRoots: chatgptRoot ? chatgptRoot.querySelectorAll(messageSelectors.chatgpt).length : null,
+    insideFilePanel: !!nearest(range.startContainer, '[role="tabpanel"][data-tab-id^="chatgpt-file:"]'),
+    tabIdPrefix: (() => {
+      const t = nearest(range.startContainer, "[data-tab-id]")?.getAttribute("data-tab-id") || "";
+      return t ? t.split(":")[0] : null;
+    })(),
+    focusAreas: (() => {
+      const out = [];
+      for (let el = nearest(range.startContainer, "[data-app-shell-focus-area]"); el;
+        el = el.parentElement?.closest("[data-app-shell-focus-area]"))
+        out.push(el.getAttribute("data-app-shell-focus-area"));
+      return out;
+    })(),
+  };
   const frames = document.querySelectorAll("iframe").length;
   const report = {
     host: location.hostname,
@@ -70,6 +96,7 @@
     sameTextPlaces: places.length,
     places: places.slice(0, 8),
     iframesOnPage: frames,
+    glint,
   };
   const text = JSON.stringify(report, null, 1);
   try { copy(text); } catch {}

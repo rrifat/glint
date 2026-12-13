@@ -582,6 +582,42 @@ test("unknown previews and selections crossing file boundaries cannot create pag
   }
 });
 
+test("a ChatGPT side chat in the right panel is highlighted like the conversation", async () => {
+  // Shape from a signed-in diagnostic: the side chat is a "sidechat" tabpanel
+  // inside the right panel, its messages carry data-chatgpt-selection-message-id.
+  const f = await fixture(
+    '<main><div data-message-id="m1"><p>Main answer about the plan.</p></div></main>' +
+      '<aside data-app-shell-focus-area="right-panel"><div role="presentation">' +
+      '<div role="tabpanel" data-tab-id="sidechat:abc"><div role="region">' +
+      '<div data-chatgpt-selection-message-id="s1"><p>Side chat reply with a passage worth keeping.</p></div>' +
+      "</div></div>" +
+      '<div role="tabpanel" data-tab-id="canvas:x"><p>Unknown viewer text.</p></div>' +
+      "</div></aside>",
+    "https://chatgpt.com/c/sidechat",
+  );
+  try {
+    const reply = f.w.document.querySelector('[data-chatgpt-selection-message-id="s1"] p');
+    f.select(reply, "passage worth keeping");
+    f.ui.querySelector('[data-color="yellow"]').click();
+    await f.settle();
+    assert.equal(f.rows.length, 1);
+    assert.equal(f.rows[0].scope, "message");
+    assert.equal(f.rows[0].messageId, "s1");
+    assert.equal(f.rows[0].anchor.exact, "passage worth keeping");
+    assert.equal(f.painted().length, 1);
+    assert.equal(f.painted()[0].startContainer.parentElement, reply);
+    await f.reload();
+    assert.equal(f.painted().length, 1, "restored after reload");
+    // Other content in the right panel stays an unknown preview.
+    f.select(f.w.document.querySelector('[data-tab-id="canvas:x"] p'), "Unknown viewer");
+    f.ui.querySelector('[data-color="yellow"]').click();
+    await f.settle();
+    assert.equal(f.rows.length, 1);
+  } finally {
+    f.close();
+  }
+});
+
 test("a note is written and saved inside the toolbox, without opening a tab", async () => {
   const f = await fixture(
     "<div>A plain passage worth keeping for later.</div>",
